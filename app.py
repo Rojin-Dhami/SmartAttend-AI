@@ -1,3 +1,4 @@
+
 """Streamlit entry point for the SmartAttend AI frontend prototype."""
 
 import streamlit as st
