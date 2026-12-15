@@ -4,18 +4,37 @@ from pathlib import Path
 
 import streamlit as st
 
-from auth import get_supabase_client, restore_authenticated_user, sign_out
+from admin_ui import render_user_management
+from auth import restore_authenticated_user, sign_out
 from auth_ui import render_auth_page
-from demo_data import create_demo_data
+from database.supabase_client import get_supabase_client
+from management_ui import (
+    classes_page,
+    dashboard,
+    profile_page,
+    students_page,
+    teachers_page,
+)
 from ui import PAGE_RENDERERS, apply_style
 
 
 ROOT = Path(__file__).resolve().parent
 LOGO = ROOT / "assets" / "smartattend-logo.svg"
 ROLE_PAGES = {
-    "Admin": list(PAGE_RENDERERS),
-    "Teacher": [page for page in PAGE_RENDERERS if page != "Teachers"],
-    "Student": ["Dashboard", "Attendance Records", "Reports & Analytics", "Settings"],
+    "Admin": [
+        "Dashboard", "Students", "Teachers", "Classes & Subjects",
+        "Face Attendance", "Voice Attendance", "Attendance Records",
+        "Reports & Analytics", "Settings", "My Profile", "User Management",
+    ],
+    "Teacher": [
+        "Dashboard", "Students", "Classes & Subjects", "Face Attendance",
+        "Voice Attendance", "Attendance Records", "Reports & Analytics",
+        "Settings", "My Profile",
+    ],
+    "Student": [
+        "Dashboard", "Classes & Subjects", "Attendance Records",
+        "Reports & Analytics", "Settings", "My Profile",
+    ],
 }
 
 
@@ -41,9 +60,6 @@ def main():
         render_auth_page(client)
         return
 
-    if "demo_data" not in st.session_state:
-        st.session_state.demo_data = create_demo_data()
-
     with st.sidebar:
         st.caption("SIGNED IN AS")
         st.markdown(f"**{user.full_name}**")
@@ -66,9 +82,22 @@ def main():
 
     st.caption(
         f"WORKSPACE / {user.role.upper()} / {page.upper()} · "
-        "Attendance and directory data are still synthetic samples."
+        "Academic directory data is loaded from Supabase."
     )
-    PAGE_RENDERERS[page](st.session_state.demo_data, user.role)
+    if page == "Dashboard":
+        dashboard(client, user)
+    elif page == "Students":
+        students_page(client, user)
+    elif page == "Teachers":
+        teachers_page(client, user)
+    elif page == "Classes & Subjects":
+        classes_page(client, user)
+    elif page == "My Profile":
+        profile_page(client, user)
+    elif page == "User Management":
+        render_user_management(client, user)
+    else:
+        PAGE_RENDERERS[page]()
     st.divider()
     st.caption("SmartAttend AI · Supabase account · No live attendance is recorded")
 
