@@ -5,13 +5,17 @@ from unittest.mock import patch
 
 from streamlit.testing.v1 import AppTest
 
-from demo_data import attendance_rate, create_demo_data, scoped_data
-
 
 APP = Path(__file__).resolve().parents[1] / "app.py"
 
 
 class FakeAuth:
+    USER_BY_ROLE = {
+        "Admin": ("user-001", "admin@example.edu", "Alex Morgan"),
+        "Student": ("user-002", "aanya@example.edu", "Aanya Shah"),
+        "Teacher": ("user-003", "priya@example.edu", "Priya Sharma"),
+    }
+
     def __init__(self, client):
         self.client = client
         self.session = self._new_session()
@@ -19,14 +23,27 @@ class FakeAuth:
             id="user-001",
             email="admin@example.edu",
             user_metadata={"full_name": "Alex Morgan"},
+            created_at="2026-01-01T00:00:00Z",
+            banned_until=None,
         )
         self.confirm_email = False
         self.signup_payload = None
         self.signout_options = None
+        self.verified_code = None
+        self.reset_email = None
+        self.new_password = None
 
     @staticmethod
     def _new_session():
         return SimpleNamespace(access_token="test-access", refresh_token="test-refresh")
+
+    def set_role(self, role):
+        user_id, email, name = self.USER_BY_ROLE[role]
+        self.user.id = user_id
+        self.user.email = email
+        self.user.user_metadata = {"full_name": name}
+        self.client.role = role
+        self.client.current_user_id = user_id
 
     def set_session(self, _access_token, _refresh_token):
         if not _access_token or not _refresh_token:
@@ -41,7 +58,13 @@ class FakeAuth:
         return SimpleNamespace(user=self.user)
 
     def sign_in_with_password(self, credentials):
-        self.user.email = credentials["email"]
+        email = credentials["email"].casefold()
+        role = (
+            "Teacher" if email.startswith("teacher")
+            else "Student" if email.startswith("student") or email.startswith("aanya")
+            else "Admin"
+        )
+        self.set_role(role)
         self.session = self._new_session()
         return SimpleNamespace(session=self.session, user=self.user)
 
@@ -49,14 +72,31 @@ class FakeAuth:
         self.signup_payload = credentials
         self.user.email = credentials["email"]
         self.user.user_metadata = credentials["options"]["data"]
+        self.user.id = "user-004"
         self.client.role = "Student"
+        self.client.current_user_id = self.user.id
+        self.client.profiles.append({
+            "id": self.user.id,
+            "full_name": self.user.user_metadata["full_name"],
+            "role": "Student",
+            "is_active": True,
+            "created_at": "2026-12-01T00:00:00Z",
+        })
         self.session = None if self.confirm_email else self._new_session()
         return SimpleNamespace(session=self.session, user=self.user)
 
     def verify_otp(self, credentials):
         self.client.verified_code = credentials
+        self.verified_code = credentials
         self.session = self._new_session()
         return SimpleNamespace(session=self.session, user=self.user)
+
+    def reset_password_for_email(self, email):
+        self.reset_email = email
+
+    def update_user(self, attributes):
+        self.new_password = attributes["password"]
+        return SimpleNamespace(user=self.user)
 
     def resend(self, credentials):
         self.client.resent_to = credentials["email"]
@@ -67,55 +107,279 @@ class FakeAuth:
 
 
 class FakeQuery:
-    def __init__(self, client):
+    def __init__(self, client, table):
         self.client = client
-        self.user_id = None
+        self.table_name = table
         self.selected_fields = None
-        self.filter_field = None
+        self.filters = []
+        self.order_field = None
+        self.descending = False
+        self.action = "select"
+        self.payload = None
+        self.single = False
 
     def select(self, fields):
         self.selected_fields = fields
         return self
 
     def eq(self, field, value):
-        self.filter_field = field
-        self.user_id = value
+        self.filters.append((field, value))
+        return self
+
+    def in_(self, field, values):
+        self.filters.append((field, set(values)))
+        return self
+
+    def order(self, field, desc=False):
+        self.order_field = field
+        self.descending = desc
         return self
 
     def maybe_single(self):
+        self.single = True
         return self
 
+    def insert(self, payload):
+        self.action = "insert"
+        self.payload = payload
+        return self
+
+    def update(self, payload):
+        self.action = "update"
+        self.payload = payload
+        return self
+
+    def delete(self):
+        self.action = "delete"
+        return self
+
+    def _matches(self, row):
+        for field, value in self.filters:
+            if isinstance(value, set):
+                if row.get(field) not in value:
+                    return False
+            elif row.get(field) != value:
+                return False
+        return True
+
+    def _visible_rows(self):
+        rows = self.client.tables[self.table_name]
+        if self.client.role == "Admin":
+            visible = list(rows)
+        elif self.table_name == "profiles":
+            visible = [
+                row for row in rows
+                if row["id"] == self.client.current_user_id
+            ]
+        elif self.table_name == "teachers":
+            visible = [
+                row for row in rows
+                if row.get("profile_id") == self.client.current_user_id
+            ]
+        elif self.table_name == "students":
+            if self.client.role == "Student":
+                visible = [
+                    row for row in rows
+                    if row.get("profile_id") == self.client.current_user_id
+                ]
+            else:
+                assigned = self.client.assigned_class_ids()
+                visible = [row for row in rows if row.get("class_id") in assigned]
+        elif self.table_name == "classes":
+            if self.client.role == "Student":
+                student = next(
+                    (row for row in self.client.tables["students"]
+                     if row.get("profile_id") == self.client.current_user_id),
+                    None,
+                )
+                visible = [
+                    row for row in rows
+                    if student and row["id"] == student.get("class_id")
+                ]
+            else:
+                assigned = self.client.assigned_class_ids()
+                visible = [row for row in rows if row["id"] in assigned]
+        elif self.table_name == "subjects":
+            if self.client.role == "Student":
+                student = next(
+                    (row for row in self.client.tables["students"]
+                     if row.get("profile_id") == self.client.current_user_id),
+                    None,
+                )
+                visible = [
+                    row for row in rows
+                    if student and row.get("class_id") == student.get("class_id")
+                ]
+            else:
+                assigned = self.client.assigned_class_ids()
+                visible = [row for row in rows if row.get("class_id") in assigned]
+        else:
+            visible = []
+        return [row for row in visible if self._matches(row)]
+
     def execute(self):
-        if self.selected_fields != "id, full_name, role" or self.filter_field != "id":
-            raise AssertionError("The app must query only the signed-in user's profile.")
-        return SimpleNamespace(
-            data={
-                "id": self.user_id,
-                "full_name": self.client.auth.user.user_metadata.get("full_name", "Alex Morgan"),
-                "role": self.client.role,
-            }
+        rows = self.client.tables[self.table_name]
+        if self.action == "select":
+            visible = self._visible_rows()
+            if self.table_name == "profiles" and not self.client.active:
+                visible = [
+                    {**row, "is_active": False}
+                    if row["id"] == self.client.current_user_id else row
+                    for row in visible
+                ]
+            if self.order_field:
+                visible.sort(
+                    key=lambda row: row.get(self.order_field) or "",
+                    reverse=self.descending,
+                )
+            result = [dict(row) for row in visible]
+            return SimpleNamespace(data=(result[0] if result and self.single else result or None))
+
+        if self.client.role != "Admin":
+            raise AssertionError("Only Admins may mutate academic records in the test client.")
+        if self.action == "insert":
+            values = dict(self.payload)
+            values["id"] = f"new-{len(rows) + 1:03d}"
+            values.setdefault("created_at", "2026-02-01T00:00:00Z")
+            rows.append(values)
+            return SimpleNamespace(data=[dict(values)])
+
+        targets = [row for row in rows if self._matches(row)]
+        if self.action == "update":
+            for row in targets:
+                row.update(self.payload)
+            return SimpleNamespace(data=[dict(row) for row in targets])
+
+        self.client.tables[self.table_name] = [
+            row for row in rows if row not in targets
+        ]
+        return SimpleNamespace(data=[dict(row) for row in targets])
+
+
+class FakeRPC:
+    def __init__(self, client, name, params):
+        self.client = client
+        self.name = name
+        self.params = params
+
+    def execute(self):
+        self.client.rpc_calls.append((self.name, self.params))
+        target = next(
+            profile for profile in self.client.profiles
+            if profile["id"] == self.params["target_user_id"]
         )
+        if self.name == "admin_set_profile_role":
+            target["role"] = self.params["new_role"]
+        elif self.name == "admin_set_profile_active":
+            target["is_active"] = self.params["new_is_active"]
+        return SimpleNamespace(data=None)
 
 
 class FakeClient:
     def __init__(self):
         self.role = "Admin"
+        self.active = True
+        self.current_user_id = "user-001"
         self.auth = FakeAuth(self)
         self.verified_code = None
         self.resent_to = None
+        self.rpc_calls = []
+        self.profiles = [
+            {"id": "user-001", "full_name": "Alex Morgan", "role": "Admin", "is_active": True, "created_at": "2026-01-01T00:00:00Z"},
+            {"id": "user-002", "full_name": "Aanya Shah", "role": "Student", "is_active": True, "created_at": "2026-01-02T00:00:00Z"},
+            {"id": "user-003", "full_name": "Priya Sharma", "role": "Teacher", "is_active": True, "created_at": "2026-01-03T00:00:00Z"},
+        ]
+        self.tables = {
+            "profiles": self.profiles,
+            "teachers": [
+                {"id": "teacher-001", "profile_id": "user-003", "employee_number": "T001", "full_name": "Priya Sharma", "email": "priya@example.edu", "phone": None, "created_at": "2026-01-03T00:00:00Z"},
+            ],
+            "classes": [
+                {"id": "class-10a", "class_name": "10-A", "grade_level": "10", "section": "A", "room": "101", "description": None, "class_teacher_id": "teacher-001", "created_at": "2026-01-01T00:00:00Z"},
+                {"id": "class-11a", "class_name": "11-A", "grade_level": "11", "section": "A", "room": "201", "description": None, "class_teacher_id": None, "created_at": "2026-01-02T00:00:00Z"},
+            ],
+            "students": [
+                {"id": "student-001", "student_number": "ST001", "profile_id": "user-002", "full_name": "Aanya Shah", "email": "aanya@example.edu", "phone": None, "class_id": "class-10a", "roll_number": "1", "enrollment_date": "2026-01-01", "created_at": "2026-01-01T00:00:00Z"},
+                {"id": "student-002", "student_number": "ST002", "profile_id": None, "full_name": "Demo Student", "email": "demo@example.edu", "phone": None, "class_id": "class-11a", "roll_number": "2", "enrollment_date": "2026-01-02", "created_at": "2026-01-02T00:00:00Z"},
+            ],
+            "subjects": [
+                {"id": "subject-001", "subject_name": "English", "subject_code": "ENG", "class_id": "class-10a", "teacher_id": "teacher-001", "description": None, "created_at": "2026-01-01T00:00:00Z"},
+                {"id": "subject-002", "subject_name": "Mathematics", "subject_code": "MATH", "class_id": "class-11a", "teacher_id": "teacher-001", "description": None, "created_at": "2026-01-02T00:00:00Z"},
+            ],
+        }
+        self.users = [
+            self.auth.user,
+            SimpleNamespace(id="user-002", email="aanya@example.edu", created_at="2026-01-02T00:00:00Z", banned_until=None),
+            SimpleNamespace(id="user-003", email="priya@example.edu", created_at="2026-01-03T00:00:00Z", banned_until=None),
+        ]
+
+    def assigned_class_ids(self):
+        teacher = next(
+            (row for row in self.tables["teachers"]
+             if row.get("profile_id") == self.current_user_id),
+            None,
+        )
+        if teacher is None:
+            return set()
+        assigned = {
+            row["id"] for row in self.tables["classes"]
+            if row.get("class_teacher_id") == teacher["id"]
+        }
+        assigned.update(
+            row["class_id"] for row in self.tables["subjects"]
+            if row.get("teacher_id") == teacher["id"]
+        )
+        return assigned
 
     def table(self, name):
-        if name != "profiles":
+        if name not in self.tables:
             raise AssertionError(f"Unexpected table: {name}")
-        return FakeQuery(self)
+        return FakeQuery(self, name)
+
+    def rpc(self, name, params):
+        return FakeRPC(self, name, params)
+
+
+class FakeAdminAuth:
+    def __init__(self, users):
+        self.users = users
+        self.updated_users = []
+
+    def list_users(self, page, per_page):
+        start = (page - 1) * per_page
+        return self.users[start:start + per_page]
+
+    def update_user_by_id(self, user_id, attributes):
+        self.updated_users.append((user_id, attributes))
+        account = next(user for user in self.users if user.id == user_id)
+        account.banned_until = (
+            "2126-01-01T00:00:00Z"
+            if attributes["ban_duration"] != "none"
+            else None
+        )
+        return SimpleNamespace(user=account)
+
+
+class FakeAdminClient:
+    def __init__(self, users):
+        self.auth = SimpleNamespace(admin=FakeAdminAuth(users))
 
 
 class PrototypeTests(unittest.TestCase):
     def setUp(self):
         self.fake = FakeClient()
-        self.client_patch = patch("auth.get_supabase_client", return_value=(self.fake, None))
+        self.admin_fake = FakeAdminClient(self.fake.users)
+        self.client_patch = patch(
+            "database.supabase_client.get_supabase_client",
+            return_value=(self.fake, None),
+        )
+        self.admin_patch = patch(
+            "admin_ui.get_supabase_admin_client", return_value=(self.admin_fake, None)
+        )
         self.client_patch.start()
+        self.admin_patch.start()
         self.addCleanup(self.client_patch.stop)
+        self.addCleanup(self.admin_patch.stop)
         self.app = AppTest.from_file(str(APP), default_timeout=20)
         self.app.session_state["supabase_tokens"] = {
             "access_token": "test-access",
@@ -129,106 +393,68 @@ class PrototypeTests(unittest.TestCase):
         self.assertEqual(len(self.app.exception), 0)
 
     def select_role(self, role):
-        self.fake.role = role
+        self.fake.auth.set_role(role)
         self.app.run()
         self.assertEqual(len(self.app.exception), 0)
 
     def test_every_page_and_role_renders(self):
-        expected_student_pages = [
-            "Dashboard", "Attendance Records", "Reports & Analytics", "Settings"
-        ]
         for role in ("Admin", "Teacher", "Student"):
             self.select_role(role)
             options = list(self.app.sidebar.radio[0].options)
             if role == "Student":
-                self.assertEqual(options, expected_student_pages)
-            if role == "Teacher":
+                self.assertNotIn("Students", options)
                 self.assertNotIn("Teachers", options)
+                self.assertIn("My Profile", options)
+            if role == "Teacher":
+                self.assertIn("Students", options)
+                self.assertNotIn("Teachers", options)
+                self.assertNotIn("User Management", options)
+            if role == "Admin":
+                self.assertIn("User Management", options)
             for page in options:
                 with self.subTest(role=role, page=page):
                     self.navigate(page)
                     if page in ("Face Attendance", "Voice Attendance"):
                         self.assertTrue(self.app.button[0].disabled)
-                    if page == "Attendance Records":
-                        frame = self.app.dataframe[0].value
-                        if role == "Teacher":
-                            self.assertEqual(set(frame["Class"]), {"10-A", "11-A"})
-                        elif role == "Student":
-                            self.assertEqual(set(frame["Student ID"]), {"ST001"})
+                    if page in ("Attendance Records", "Reports & Analytics"):
+                        self.assertTrue(self.app.info)
 
-    def test_record_filters_and_invalid_date_range(self):
-        self.navigate("Attendance Records")
-        self.app.selectbox(key="records_class").set_value("10-A").run()
-        self.app.selectbox(key="records_subject").set_value("English").run()
-        self.app.selectbox(key="records_status").set_value("Absent").run()
-        frame = self.app.dataframe[0].value
-        self.assertFalse(frame.empty)
-        self.assertEqual(set(frame["Class"]), {"10-A"})
-        self.assertEqual(set(frame["Subject"]), {"English"})
-        self.assertEqual(set(frame["Status"]), {"Absent"})
-        self.app.selectbox(key="records_student").set_value("ST001").run()
-        frame = self.app.dataframe[0].value
-        self.assertTrue(frame.empty or set(frame["Student ID"]) == {"ST001"})
-        start, end = self.app.date_input[0].value, self.app.date_input[1].value
-        self.app.date_input[0].set_value(end).run()
-        self.app.date_input[1].set_value(start).run()
-        self.assertIn("From date", self.app.error[0].value)
-        self.assertTrue(self.app.dataframe[0].value.empty)
-        self.assertEqual(len(self.app.exception), 0)
-
-    def test_student_form_validation_and_session_persistence(self):
+    def test_teacher_data_is_limited_to_assigned_classes(self):
+        self.select_role("Teacher")
         self.navigate("Students")
-        self.app.button[0].click().run()
-        self.assertTrue(self.app.error)
-        self.app.text_input[1].set_value("Demo New Student")
-        self.app.text_input[2].set_value("invalid@@example.edu")
-        self.app.number_input[0].set_value(16)
-        self.app.button[0].click().run()
-        self.assertIn("valid email", self.app.error[0].value)
-        self.app.text_input[1].set_value("Demo New Student")
-        self.app.text_input[2].set_value("new@example.edu")
-        self.app.number_input[0].set_value(1)
-        self.app.button[0].click().run()
-        self.assertIn("roll number", self.app.error[0].value)
-        self.app.text_input[1].set_value("Demo New Student")
-        self.app.text_input[2].set_value("new@example.edu")
-        self.app.number_input[0].set_value(16)
-        self.app.button[0].click().run()
-        self.assertEqual(len(self.app.exception), 0)
-        self.assertEqual(len(self.app.dataframe[0].value), 61)
-        self.navigate("Dashboard")
-        self.assertEqual(self.app.metric[0].value, "61")
-        self.navigate("Attendance Records")
-        self.assertEqual(len(self.app.dataframe[0].value), 900)
+        frame = self.app.dataframe[0].value
+        self.assertEqual(set(frame["Full name"]), {"Aanya Shah", "Demo Student"})
+        self.navigate("Classes & Subjects")
+        classes = self.app.dataframe[0].value
+        self.assertEqual(set(classes["Class"]), {"10-A", "11-A"})
 
-    def test_class_subject_and_teacher_forms(self):
-        self.navigate("Teachers")
-        self.app.text_input[0].set_value("Demo Teacher")
-        self.app.text_input[1].set_value("newteacher@example.edu")
-        self.app.multiselect[0].set_value(["10-A"])
-        self.app.button[0].click().run()
-        self.assertEqual(len(self.app.dataframe[0].value), 4)
+    def test_student_profile_is_limited_to_own_academic_record(self):
+        self.select_role("Student")
+        self.navigate("My Profile")
+        self.assertTrue(any("10-A" in item.value for item in self.app.markdown))
+        self.assertTrue(any("English" in item.value for item in self.app.markdown))
         self.navigate("Classes & Subjects")
-        self.app.text_input[0].set_value("BSc Year 1")
-        self.app.text_input[1].set_value("A")
-        self.app.text_input[2].set_value("401")
-        self.app.button[0].click().run()
-        self.assertEqual(len(self.app.dataframe[0].value), 5)
-        self.navigate("Face Attendance")
-        self.app.selectbox(key="Face_class").set_value("BSc Year 1-A").run()
-        self.assertTrue(self.app.selectbox(key="Face_subject").disabled)
-        self.assertTrue(self.app.button[0].disabled)
+        class_frame = self.app.dataframe[0].value
+        self.assertEqual(set(class_frame["Class"]), {"10-A"})
+        subject_frame = self.app.dataframe[1].value
+        self.assertEqual(set(subject_frame["Subject"]), {"English"})
+
+    def test_admin_student_form_validates_and_persists_record(self):
+        self.navigate("Students")
+        next(button for button in self.app.button if button.label == "Add student").click().run()
+        self.assertIn("full name and student number", self.app.error[0].value)
+
+        self.app.text_input(key="student_name_new").set_value("New Student")
+        self.app.text_input(key="student_number_new").set_value("ST003")
+        self.app.text_input(key="student_email_new").set_value("not-an-email")
+        next(button for button in self.app.button if button.label == "Add student").click().run()
+        self.assertIn("valid email", self.app.error[0].value)
+
+        self.app.text_input(key="student_email_new").set_value("new@example.edu")
+        next(button for button in self.app.button if button.label == "Add student").click().run()
         self.assertEqual(len(self.app.exception), 0)
-        self.navigate("Classes & Subjects")
-        next(widget for widget in self.app.selectbox if widget.label == "Subject class").set_value("BSc Year 1-A")
-        self.app.text_input[3].set_value("Computing")
-        self.app.button[1].click().run()
-        self.assertEqual(len(self.app.dataframe[1].value), 13)
-        self.navigate("Face Attendance")
-        self.app.selectbox(key="Face_class").set_value("BSc Year 1-A").run()
-        self.assertEqual(self.app.selectbox(key="Face_subject").options, ["Computing"])
-        self.assertTrue(self.app.dataframe[0].value.empty)
-        self.assertEqual(len(self.app.exception), 0)
+        self.assertEqual(len(self.fake.tables["students"]), 3)
+        self.assertIn("New Student", set(self.app.dataframe[0].value["Full name"]))
 
     def test_settings_persist_when_navigating(self):
         self.navigate("Settings")
@@ -243,16 +469,6 @@ class PrototypeTests(unittest.TestCase):
         self.assertEqual(next(widget for widget in self.app.selectbox if widget.label == "Institution type").value, "College")
         self.assertTrue(self.app.checkbox[0].value)
 
-    def test_demo_data_rates_and_scope(self):
-        data = create_demo_data()
-        self.assertEqual(len(data["records"]), 900)
-        self.assertTrue(all(day.weekday() < 5 for day in data["records"]["Date"]))
-        personal = scoped_data(data, "Student")["records"]
-        expected = personal["Status"].isin(["Present", "Late"]).sum() / len(personal) * 100
-        self.assertAlmostEqual(attendance_rate(personal), expected)
-        self.assertEqual(attendance_rate(personal.iloc[:0]), 0)
-        self.assertEqual(set(scoped_data(data, "Teacher")["students"]["Class"]), {"10-A", "11-A"})
-
     def test_student_registration_creates_only_student_role(self):
         del self.app.session_state["supabase_tokens"]
         self.app.run()
@@ -264,10 +480,7 @@ class PrototypeTests(unittest.TestCase):
         self.assertEqual(len(self.app.exception), 0)
         self.assertEqual(self.fake.role, "Student")
         self.assertEqual(set(self.fake.auth.signup_payload["options"]["data"]), {"full_name"})
-        self.assertEqual(
-            self.app.sidebar.radio[0].options,
-            ["Dashboard", "Attendance Records", "Reports & Analytics", "Settings"],
-        )
+        self.assertNotIn("Students", self.app.sidebar.radio[0].options)
 
     def test_registration_rejects_short_password_before_request(self):
         del self.app.session_state["supabase_tokens"]
@@ -304,7 +517,7 @@ class PrototypeTests(unittest.TestCase):
         self.app.text_input(key="login_password").set_value("valid-password")
         self.app.button(key="login_submit").click().run()
         self.assertEqual(len(self.app.exception), 0)
-        self.assertIn("Teachers", self.app.sidebar.radio[0].options)
+        self.assertNotIn("Teachers", self.app.sidebar.radio[0].options)
         self.app.button(key="sign_out").click().run()
         self.assertEqual(len(self.app.exception), 0)
         self.assertEqual(self.fake.auth.signout_options, {"scope": "local"})
@@ -313,7 +526,7 @@ class PrototypeTests(unittest.TestCase):
 
     def test_unconfigured_auth_blocks_access_and_disables_forms(self):
         with patch(
-            "auth.get_supabase_client",
+            "database.supabase_client.get_supabase_client",
             return_value=(None, "Supabase is not configured for this test."),
         ):
             app = AppTest.from_file(str(APP), default_timeout=20).run()
@@ -321,6 +534,56 @@ class PrototypeTests(unittest.TestCase):
         self.assertFalse(app.sidebar.radio)
         self.assertTrue(app.button(key="login_submit").disabled)
         self.assertTrue(app.button(key="register_submit").disabled)
+
+    def test_password_reset_uses_email_recovery_code(self):
+        del self.app.session_state["supabase_tokens"]
+        self.app.run()
+        self.app.text_input(key="password_reset_email").set_value("aanya@example.edu")
+        self.app.button(key="password_reset_request_submit").click().run()
+        self.assertEqual(self.fake.auth.reset_email, "aanya@example.edu")
+        self.app.text_input(key="recovery_code").set_value("123456")
+        self.app.text_input(key="recovery_password").set_value("new-strong-password")
+        self.app.text_input(key="recovery_password_confirm").set_value("new-strong-password")
+        self.app.button(key="password_reset_complete_submit").click().run()
+        self.assertEqual(len(self.app.exception), 0)
+        self.assertEqual(self.fake.auth.verified_code["type"], "recovery")
+        self.assertEqual(self.fake.auth.new_password, "new-strong-password")
+        self.assertNotIn("pending_reset_email", self.app.session_state)
+        self.assertTrue(self.app.success)
+
+    def test_admin_can_promote_and_disable_another_account(self):
+        self.navigate("User Management")
+        self.app.selectbox(key="admin_role_target").set_value("user-002")
+        self.app.selectbox(key="admin_new_role").set_value("Teacher")
+        next(button for button in self.app.button if button.label == "Save role").click().run()
+        self.assertEqual(self.fake.profiles[1]["role"], "Teacher")
+        self.assertEqual(
+            self.fake.rpc_calls[-1],
+            ("admin_set_profile_role", {"target_user_id": "user-002", "new_role": "Teacher"}),
+        )
+
+        self.app.selectbox(key="admin_access_target").set_value("user-002")
+        next(button for button in self.app.button if button.label == "Disable account").click().run()
+        self.assertFalse(self.fake.profiles[1]["is_active"])
+        self.assertEqual(
+            self.admin_fake.auth.admin.updated_users[-1],
+            ("user-002", {"ban_duration": "876000h"}),
+        )
+
+        next(button for button in self.app.button if button.label == "Re-enable account").click().run()
+        self.assertTrue(self.fake.profiles[1]["is_active"])
+        self.assertEqual(
+            self.admin_fake.auth.admin.updated_users[-1],
+            ("user-002", {"ban_duration": "none"}),
+        )
+        self.assertEqual(len(self.app.exception), 0)
+
+    def test_disabled_profile_cannot_open_workspace(self):
+        self.fake.active = False
+        self.app.run()
+        self.assertIn("This account has been disabled", self.app.error[0].value)
+        self.assertNotIn("supabase_tokens", self.app.session_state)
+        self.assertFalse(self.app.sidebar.radio)
 
 
 if __name__ == "__main__":
