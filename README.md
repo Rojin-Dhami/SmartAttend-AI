@@ -40,7 +40,7 @@ Open the local URL printed by Streamlit.
    secrets. This key is server-only; never put it in browser code or commit it.
    The academic CRUD uses the signed-in user's publishable-key client and RLS.
 5. In Supabase Auth, configure signup confirmation and password recovery email
-   templates to send the 6-digit `{{ .Token }}` code. Configure production SMTP
+   templates to send the `{{ .Token }}` code (6 to 10 digits). Configure production SMTP
    before real users depend on email delivery.
 6. To create the first Admin, register and verify the account as a Student, then
    run the commented bootstrap `UPDATE` at the bottom of `supabase/schema.sql`

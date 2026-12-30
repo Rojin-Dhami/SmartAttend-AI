@@ -7,7 +7,7 @@ import httpx
 import streamlit as st
 from postgrest.exceptions import APIError
 from supabase import Client
-from supabase_auth.errors import AuthApiError
+from supabase_auth.errors import AuthError, AuthRetryableError
 
 
 VALID_ROLES = {"Admin", "Teacher", "Student"}
@@ -94,14 +94,14 @@ def restore_authenticated_user(
     try:
         client.auth.set_session(tokens["access_token"], tokens["refresh_token"])
         response = client.auth.get_user()
-    except AuthApiError:
+        session = client.auth.get_session()
+    except (AuthRetryableError, httpx.HTTPError):
+        return None, "Could not reach Supabase to verify your sign-in. Check your connection and retry."
+    except AuthError:
         clear_local_session()
         return None, "Your sign-in has expired. Please sign in again."
-    except httpx.HTTPError:
-        return None, "Could not reach Supabase to verify your sign-in. Check your connection and retry."
 
     auth_user = response.user
-    session = client.auth.get_session()
     if auth_user is None or session is None:
         clear_local_session()
         return None, "Your sign-in could not be verified. Please sign in again."
@@ -128,7 +128,7 @@ def sign_out(client: Client) -> bool:
     """Revoke this session when possible and always remove its local tokens."""
     try:
         client.auth.sign_out({"scope": "local"})
-    except (AuthApiError, httpx.HTTPError):
+    except (AuthError, httpx.HTTPError):
         was_revoked = False
     else:
         was_revoked = True

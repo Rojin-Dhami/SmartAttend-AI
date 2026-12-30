@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from streamlit.testing.v1 import AppTest
+from supabase_auth.errors import AuthRetryableError, AuthWeakPasswordError
 
 
 APP = Path(__file__).resolve().parents[1] / "app.py"
@@ -543,9 +544,10 @@ class PrototypeTests(unittest.TestCase):
         self.app.text_input(key="register_confirm").set_value("a-strong-password")
         self.app.button(key="register_submit").click().run()
         self.assertEqual(self.app.session_state["pending_signup_email"], "new@example.edu")
-        self.app.text_input(key="signup_verification_code").set_value("123456")
+        self.app.text_input(key="signup_verification_code").set_value("12345678")
         self.app.button(key="verify_signup_submit").click().run()
         self.assertEqual(len(self.app.exception), 0)
+        self.assertEqual(self.fake.verified_code["token"], "12345678")
         self.assertEqual(self.fake.verified_code["type"], "email")
         self.assertNotIn("pending_signup_email", self.app.session_state)
         self.assertEqual(self.app.sidebar.radio[0].options[0], "Dashboard")
@@ -563,6 +565,57 @@ class PrototypeTests(unittest.TestCase):
         self.assertEqual(self.fake.auth.signout_options, {"scope": "local"})
         self.assertNotIn("supabase_tokens", self.app.session_state)
         self.assertTrue(self.app.text_input(key="login_email"))
+
+    def test_network_failure_keeps_session_and_recovers(self):
+        with patch.object(self.fake.auth, "get_user", side_effect=AuthRetryableError("timed out", 0)):
+            self.app.run()
+        self.assertEqual(len(self.app.exception), 0)
+        self.assertIn("Could not reach Supabase", self.app.error[0].value)
+        self.assertIn("supabase_tokens", self.app.session_state)
+        self.app.run()
+        self.assertTrue(self.app.sidebar.radio)
+
+    def test_sign_in_network_failure_is_not_reported_as_bad_credentials(self):
+        del self.app.session_state["supabase_tokens"]
+        self.app.run()
+        self.app.text_input(key="login_email").set_value("teacher@example.edu")
+        self.app.text_input(key="login_password").set_value("valid-password")
+        with patch.object(
+            self.fake.auth, "sign_in_with_password", side_effect=AuthRetryableError("timed out", 0)
+        ):
+            self.app.button(key="login_submit").click().run()
+        self.assertEqual(len(self.app.exception), 0)
+        self.assertIn("Could not reach Supabase", self.app.error[0].value)
+
+    def test_weak_password_is_reported_on_registration_and_reset(self):
+        weak = AuthWeakPasswordError("weak", 422, ["pwned"])
+        del self.app.session_state["supabase_tokens"]
+        self.app.run()
+        self.app.text_input(key="register_full_name").set_value("New Student")
+        self.app.text_input(key="register_email").set_value("new@example.edu")
+        self.app.text_input(key="register_password").set_value("password1234")
+        self.app.text_input(key="register_confirm").set_value("password1234")
+        with patch.object(self.fake.auth, "sign_up", side_effect=weak):
+            self.app.button(key="register_submit").click().run()
+        self.assertEqual(len(self.app.exception), 0)
+        self.assertIn("password requirements", self.app.error[0].value)
+
+        self.app.session_state["pending_reset_email"] = "aanya@example.edu"
+        self.app.run()
+        self.app.text_input(key="recovery_code").set_value("123456")
+        self.app.text_input(key="recovery_password").set_value("password1234")
+        self.app.text_input(key="recovery_password_confirm").set_value("password1234")
+        with patch.object(self.fake.auth, "update_user", side_effect=weak):
+            self.app.button(key="password_reset_complete_submit").click().run()
+        self.assertEqual(len(self.app.exception), 0)
+        self.assertIn("too weak", self.app.error[0].value)
+
+    def test_user_management_handles_network_failure(self):
+        with patch.object(
+            self.admin_fake.auth.admin, "list_users", side_effect=AuthRetryableError("timed out", 0)
+        ):
+            self.navigate("User Management")
+        self.assertIn("Could not load accounts", self.app.error[0].value)
 
     def test_unconfigured_auth_blocks_access_and_disables_forms(self):
         with patch(

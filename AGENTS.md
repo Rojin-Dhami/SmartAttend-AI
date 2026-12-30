@@ -228,8 +228,13 @@ storage, access, and deletion with the user before building either feature.
   `st.error`, return `None`, and send blank optional fields as `None`.
 - Read through `_load_records` (returns `None` on failure, so the page must stop)
   and write through `_run_write`.
-- Catch specific exceptions: `APIError`, `AuthApiError`, `httpx.HTTPError`,
+- Catch specific exceptions: `APIError`, `AuthError`, `httpx.HTTPError`,
   `LookupError`. No bare `except` and no silent failures.
+- `client.auth.*` calls raise `AuthRetryableError`, **not** `httpx.HTTPError`, on network
+  failure. It is a subclass of `AuthError`, so catch it first when the message differs.
+  Table and RPC calls raise `httpx` errors.
+- Email codes can be 6 to 10 digits (`CODE_PATTERN` in `auth_ui.py`); this project's
+  Supabase sends 8.
 - `_error_text` maps PostgreSQL codes: `23505` duplicate, `23503` still referenced,
   `42501` permission denied.
 - Show users plain messages without tokens, keys, or stack traces.
@@ -265,17 +270,16 @@ There is no build step. "missing ScriptRunContext" warnings in tests are harmles
   it too.
 - Add focused tests for new behaviour in the existing files.
 - Live tests need the user's permission. Label test data clearly and remove it.
-- **Checked against live Supabase on 2026-12-30:** the schema, unique indexes, delete
-  behaviour, Teacher and Student RLS (reads and blocked writes), and Teacher, Student,
-  and disabled-account login. **Not checked live:** Admin forms and writes as a
-  signed-in Admin, User Management actions, sign-up, and email codes.
+- **Checked against live Supabase on 2026-12-30:** the schema, unique indexes, RLS for
+  all three roles, login, disabled accounts, Admin create/edit/delete, User Management,
+  and sign-up and reset codes. **Not checked:** email templates and real email delivery.
 
 | Symptom | Likely cause |
 |---|---|
 | Login form is disabled | Supabase URL or key is missing |
 | `42501` error | Wrong role, inactive account, or `schema.sql` not applied |
 | Teacher or Student sees nothing | Their record is not linked, or has no class |
-| Email has a link instead of a code | Supabase email template lacks `{{ .Token }}`; the app expects 6 digits |
+| Email has a link instead of a code | Supabase email template lacks `{{ .Token }}` |
 | User Management shows a warning | Service-role key is missing |
 
 ## 12. Known issues and constraints
@@ -291,11 +295,6 @@ Fix these only when asked or when your task touches them. Remove each entry once
    classes, including those taught by others. My Profile shows only their own.
 4. `README.md` refers to `.streamlit/secrets.toml.example`, which does not exist.
    It also says no live credentials are configured, which may be out of date.
-5. During live testing the app returned to the login screen once while a Student was
-   changing pages. It did not recur in 45 further page changes, and the cause is
-   unconfirmed. One possibility: `restore_authenticated_user` checks the login with
-   Supabase on every rerun, and a brief network error there shows the login screen
-   even though the tokens are kept.
 
 Constraints:
 

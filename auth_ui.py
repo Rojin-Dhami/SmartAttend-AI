@@ -6,13 +6,15 @@ from pathlib import Path
 import httpx
 import streamlit as st
 from postgrest.exceptions import APIError
-from supabase_auth.errors import AuthApiError
+from supabase_auth.errors import AuthError, AuthRetryableError, AuthWeakPasswordError
 
 from auth import AccountDisabledError, ProfileError, clear_local_session, complete_login
 
 
 LOGO = Path(__file__).resolve().parent / "assets" / "smartattend-logo.svg"
 EMAIL_PATTERN = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+# Supabase projects can use email codes of 6 to 10 digits.
+CODE_PATTERN = re.compile(r"[0-9]{6,10}")
 MIN_PASSWORD_LENGTH = 10
 
 
@@ -49,11 +51,11 @@ def _render_sign_in(client, disabled):
         response = client.auth.sign_in_with_password(
             {"email": email.strip(), "password": password}
         )
-    except AuthApiError:
-        st.error("Sign-in failed. Check your credentials and confirm your email address.")
-        return
-    except httpx.HTTPError:
+    except (AuthRetryableError, httpx.HTTPError):
         st.error("Could not reach Supabase. Check your connection and try again.")
+        return
+    except AuthError:
+        st.error("Sign-in failed. Check your credentials and confirm your email address.")
         return
     _finish_authentication(client, response)
 
@@ -73,7 +75,7 @@ def _render_password_recovery(client, disabled):
                     return
                 try:
                     client.auth.reset_password_for_email(email.strip())
-                except (AuthApiError, httpx.HTTPError):
+                except (AuthError, httpx.HTTPError):
                     st.error("Could not request a reset code. Check your connection and try again.")
                     return
                 st.session_state["pending_reset_email"] = email.strip()
@@ -82,7 +84,7 @@ def _render_password_recovery(client, disabled):
 
         st.caption(f"If an account exists for {pending_email}, Supabase will email a reset code.")
         with st.form("password_reset_complete_form"):
-            token = st.text_input("Recovery code", max_chars=6, key="recovery_code")
+            token = st.text_input("Recovery code", max_chars=10, key="recovery_code")
             password = st.text_input(
                 "New password", type="password", max_chars=128, key="recovery_password"
             )
@@ -95,8 +97,8 @@ def _render_password_recovery(client, disabled):
                 key="password_reset_complete_submit",
             )
         if submitted:
-            if not token.isdigit() or len(token) != 6:
-                st.error("Enter the 6-digit recovery code from your email.")
+            if not CODE_PATTERN.fullmatch(token.strip()):
+                st.error("Enter the recovery code from your email (numbers only).")
                 return
             if len(password) < MIN_PASSWORD_LENGTH:
                 st.error(f"Choose a password with at least {MIN_PASSWORD_LENGTH} characters.")
@@ -106,14 +108,17 @@ def _render_password_recovery(client, disabled):
                 return
             try:
                 client.auth.verify_otp(
-                    {"email": pending_email, "token": token, "type": "recovery"}
+                    {"email": pending_email, "token": token.strip(), "type": "recovery"}
                 )
                 client.auth.update_user({"password": password})
-            except AuthApiError:
-                st.error("The recovery code is invalid or expired. Request a new code and try again.")
-                return
-            except httpx.HTTPError:
+            except (AuthRetryableError, httpx.HTTPError):
                 st.error("Could not reach Supabase. Check your connection and try again.")
+                return
+            except AuthWeakPasswordError:
+                st.error("That password is too weak. Request a new code and choose a stronger password.")
+                return
+            except AuthError:
+                st.error("The recovery code is invalid or expired. Request a new code and try again.")
                 return
 
             clear_local_session()
@@ -123,7 +128,7 @@ def _render_password_recovery(client, disabled):
         if st.button("Send another reset code", key="password_reset_resend", disabled=disabled):
             try:
                 client.auth.reset_password_for_email(pending_email)
-            except (AuthApiError, httpx.HTTPError):
+            except (AuthError, httpx.HTTPError):
                 st.error("Could not request a reset code. Check your connection and try again.")
             else:
                 st.success("If an account exists for this email, a new code has been requested.")
@@ -136,32 +141,32 @@ def _render_verification(client, disabled):
 
     st.info("Enter the signup verification code sent to your email.")
     with st.form("verify_signup_form"):
-        token = st.text_input("Email verification code", max_chars=6, key="signup_verification_code")
+        token = st.text_input("Email verification code", max_chars=10, key="signup_verification_code")
         submitted = st.form_submit_button(
             "Verify email", key="verify_signup_submit", type="primary", disabled=disabled
         )
     if submitted:
-        if not token.isdigit() or len(token) != 6:
-            st.error("Enter the 6-digit code from your email.")
+        if not CODE_PATTERN.fullmatch(token.strip()):
+            st.error("Enter the code from your email (numbers only).")
         else:
             try:
                 response = client.auth.verify_otp(
-                    {"email": email, "token": token, "type": "email"}
+                    {"email": email, "token": token.strip(), "type": "email"}
                 )
-            except AuthApiError:
-                st.error("That verification code is invalid or expired. Request a new code and try again.")
-            except httpx.HTTPError:
+            except (AuthRetryableError, httpx.HTTPError):
                 st.error("Could not reach Supabase. Check your connection and try again.")
+            except AuthError:
+                st.error("That verification code is invalid or expired. Request a new code and try again.")
             else:
                 _finish_authentication(client, response)
 
     if st.button("Resend verification code", disabled=disabled):
         try:
             client.auth.resend({"type": "signup", "email": email})
-        except AuthApiError:
-            st.error("Supabase could not resend the verification code. Please try again later.")
-        except httpx.HTTPError:
+        except (AuthRetryableError, httpx.HTTPError):
             st.error("Could not reach Supabase. Check your connection and try again.")
+        except AuthError:
+            st.error("Supabase could not resend the verification code. Please try again later.")
         else:
             st.success("A new verification code was requested.")
 
@@ -203,11 +208,11 @@ def _render_registration(client, disabled):
                     "options": {"data": {"full_name": full_name.strip()}},
                 }
             )
-        except AuthApiError:
-            st.error("Could not create the account. Check the email and password requirements, then try again.")
-            return
-        except httpx.HTTPError:
+        except (AuthRetryableError, httpx.HTTPError):
             st.error("Could not reach Supabase. Check your connection and try again.")
+            return
+        except AuthError:
+            st.error("Could not create the account. Check the email and password requirements, then try again.")
             return
 
         if response.session is None:

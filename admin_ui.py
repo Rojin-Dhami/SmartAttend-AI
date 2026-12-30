@@ -5,7 +5,7 @@ import pandas as pd
 import streamlit as st
 from postgrest.exceptions import APIError
 from supabase import Client
-from supabase_auth.errors import AuthApiError
+from supabase_auth.errors import AuthError
 
 from auth import (
     AuthenticatedUser,
@@ -100,7 +100,7 @@ def _render_access_form(
                 return
             try:
                 set_auth_user_banned(admin_client, target_id, True)
-            except (AuthApiError, httpx.HTTPError):
+            except (AuthError, httpx.HTTPError):
                 st.error(
                     "App access is now blocked, but Supabase sign-in could not be banned. "
                     "Retry after checking the server-side service role key."
@@ -110,7 +110,7 @@ def _render_access_form(
         elif action == "Retry sign-in ban":
             try:
                 set_auth_user_banned(admin_client, target_id, True)
-            except (AuthApiError, httpx.HTTPError):
+            except (AuthError, httpx.HTTPError):
                 st.error(
                     "App access remains blocked, but Supabase sign-in could not be banned. "
                     "Retry after checking the server-side service role key."
@@ -125,7 +125,7 @@ def _render_access_form(
                 return
             try:
                 set_auth_user_banned(admin_client, target_id, False)
-            except (AuthApiError, httpx.HTTPError):
+            except (AuthError, httpx.HTTPError):
                 st.error(
                     "App access is restored, but Supabase sign-in remains banned. "
                     "Retry after checking the server-side service role key."
@@ -161,7 +161,7 @@ def render_user_management(client: Client, current_user: AuthenticatedUser) -> N
     try:
         auth_users = admin_client.auth.admin.list_users(page=int(page), per_page=PAGE_SIZE)
         profiles = list_profiles(client, [str(account.id) for account in auth_users])
-    except (AuthApiError, APIError, httpx.HTTPError):
+    except (AuthError, APIError, httpx.HTTPError):
         st.error("Could not load accounts. Check Supabase Admin credentials and the profile SQL setup.")
         return
 
