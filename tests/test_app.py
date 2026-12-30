@@ -456,6 +456,46 @@ class PrototypeTests(unittest.TestCase):
         self.assertEqual(len(self.fake.tables["students"]), 3)
         self.assertIn("New Student", set(self.app.dataframe[0].value["Full name"]))
 
+    def test_edit_forms_load_and_save_the_selected_record(self):
+        self.fake.tables["teachers"].append({
+            "id": "teacher-002", "profile_id": None, "employee_number": "T002",
+            "full_name": "Ravi Rai", "email": "ravi@example.edu", "phone": None,
+            "created_at": "2026-01-04T00:00:00Z",
+        })
+        cases = [
+            ("Students", "students", "edit_student_record", "student-001", "student-002",
+             "Full name", "full_name", "Save student changes"),
+            ("Teachers", "teachers", "edit_teacher_record", "teacher-001", "teacher-002",
+             "Full name", "full_name", "Save teacher changes"),
+            ("Classes & Subjects", "classes", "edit_class_record", "class-10a", "class-11a",
+             "Class name", "class_name", "Save class changes"),
+            ("Classes & Subjects", "subjects", "edit_subject_record", "subject-001", "subject-002",
+             "Subject name", "subject_name", "Save subject changes"),
+        ]
+        for page, table, selector, first_id, second_id, label, field, save in cases:
+            with self.subTest(table=table):
+                self.navigate(page)
+                self.app.selectbox(key=selector).set_value(first_id).run()
+                self.app.selectbox(key=selector).set_value(second_id).run()
+                rows = {row["id"]: row for row in self.fake.tables[table]}
+                first_before = dict(rows[first_id])
+                second_before = dict(rows[second_id])
+
+                # The Add form renders first, so the Edit form's field is the last match.
+                name_input = [w for w in self.app.text_input if w.label == label][-1]
+                self.assertEqual(name_input.value, second_before[field])
+
+                name_input.set_value("Renamed")
+                next(b for b in self.app.button if b.label == save).click().run()
+                self.assertEqual(len(self.app.exception), 0)
+                rows = {row["id"]: row for row in self.fake.tables[table]}
+                self.assertEqual(rows[first_id], first_before)
+                changed = {
+                    key for key, value in second_before.items()
+                    if (rows[second_id].get(key) or None) != (value or None)
+                }
+                self.assertEqual(changed, {field})
+
     def test_settings_persist_when_navigating(self):
         self.navigate("Settings")
         self.app.text_input[0].set_value("Demo College")

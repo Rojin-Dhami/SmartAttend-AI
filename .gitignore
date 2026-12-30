@@ -13,7 +13,9 @@ venv/
 .env
 .env.*
 !.env.example
-.streamlit/secrets.toml
+# Any copy of the secrets file, except the example
+secrets*.toml*
+!secrets.toml.example
 
 # Test, lint and coverage artifacts
 .pytest_cache/
@@ -29,3 +31,19 @@ htmlcov/
 .DS_Store
 Thumbs.db
 Desktop.ini
+
+# Private student data (use "git add -f" for a sample file with fake data)
+*.csv
+*.xlsx
+*.xls
+data/
+uploads/
+recordings/
+
+# Database backups
+*.dump
+*.backup
+
+# Editor settings
+.vscode/
+.idea/

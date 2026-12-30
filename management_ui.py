@@ -345,7 +345,7 @@ def students_page(client: Client, current_user: AuthenticatedUser) -> None:
         if edit_profiles is None:
             return
         with st.form("save_student_record"):
-            fields = _student_form_fields(classes, edit_profiles, selected, "edit")
+            fields = _student_form_fields(classes, edit_profiles, selected, f"edit_{selected_id}")
             submitted = st.form_submit_button("Save student changes", type="primary")
         if submitted:
             values = _student_values(**fields)
@@ -485,7 +485,7 @@ def teachers_page(client: Client, current_user: AuthenticatedUser) -> None:
         if edit_profiles is None:
             return
         with st.form("save_teacher_record"):
-            fields = _teacher_form_fields(edit_profiles, selected, "edit")
+            fields = _teacher_form_fields(edit_profiles, selected, f"edit_{selected_id}")
             submitted = st.form_submit_button("Save teacher changes", type="primary")
         if submitted:
             values = _teacher_values(**fields)
@@ -691,7 +691,7 @@ def _render_classes(
         )
         selected = next(row for row in classes if row["id"] == selected_id)
         with st.form("save_class_record"):
-            fields = _class_form_fields(teachers, selected, "edit")
+            fields = _class_form_fields(teachers, selected, f"edit_{selected_id}")
             submitted = st.form_submit_button("Save class changes", type="primary")
         if submitted:
             values = _class_values(**fields)
@@ -783,7 +783,7 @@ def _render_subjects(
         )
         selected = next(row for row in subjects if row["id"] == selected_id)
         with st.form("save_subject_record"):
-            fields = _subject_form_fields(classes, teachers, selected, "edit")
+            fields = _subject_form_fields(classes, teachers, selected, f"edit_{selected_id}")
             submitted = st.form_submit_button("Save subject changes", type="primary")
         if submitted:
             values = _subject_values(**fields)
