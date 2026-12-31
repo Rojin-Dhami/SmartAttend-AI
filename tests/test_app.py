@@ -1,10 +1,12 @@
 import unittest
 from pathlib import Path
+from datetime import date
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
 from cryptography.fernet import Fernet
+from postgrest.exceptions import APIError
 from streamlit.testing.v1 import AppTest
 from supabase_auth.errors import AuthRetryableError, AuthWeakPasswordError
 
@@ -117,8 +119,8 @@ class FakeQuery:
         self.table_name = table
         self.selected_fields = None
         self.filters = []
-        self.order_field = None
-        self.descending = False
+        self.orders = []
+        self.window = slice(None)
         self.action = "select"
         self.payload = None
         self.single = False
@@ -136,8 +138,19 @@ class FakeQuery:
         return self
 
     def order(self, field, desc=False):
-        self.order_field = field
-        self.descending = desc
+        self.orders.append((field, desc))
+        return self
+
+    def gte(self, field, value):
+        self.filters.append((field, lambda actual: actual >= value))
+        return self
+
+    def lte(self, field, value):
+        self.filters.append((field, lambda actual: actual <= value))
+        return self
+
+    def range(self, start, end):
+        self.window = slice(start, end + 1)
         return self
 
     def maybe_single(self):
@@ -160,7 +173,10 @@ class FakeQuery:
 
     def _matches(self, row):
         for field, value in self.filters:
-            if isinstance(value, set):
+            if callable(value):
+                if not value(row.get(field)):
+                    return False
+            elif isinstance(value, set):
                 if row.get(field) not in value:
                     return False
             elif row.get(field) != value:
@@ -168,6 +184,9 @@ class FakeQuery:
         return True
 
     def _visible_rows(self):
+        if self.table_name.startswith("attendance_"):
+            rows = self.client.visible_attendance(self.table_name)
+            return [row for row in rows if self._matches(row)]
         rows = self.client.tables[self.table_name]
         if self.client.role == "Admin":
             visible = list(rows)
@@ -223,7 +242,7 @@ class FakeQuery:
         return [row for row in visible if self._matches(row)]
 
     def execute(self):
-        rows = self.client.tables[self.table_name]
+        rows = self.client.tables.get(self.table_name)
         if self.action == "select":
             visible = self._visible_rows()
             if self.table_name == "profiles" and not self.client.active:
@@ -232,12 +251,9 @@ class FakeQuery:
                     if row["id"] == self.client.current_user_id else row
                     for row in visible
                 ]
-            if self.order_field:
-                visible.sort(
-                    key=lambda row: row.get(self.order_field) or "",
-                    reverse=self.descending,
-                )
-            result = [dict(row) for row in visible]
+            for field, descending in reversed(self.orders):
+                visible.sort(key=lambda row: row.get(field) or "", reverse=descending)
+            result = [dict(row) for row in visible[self.window]]
             return SimpleNamespace(data=(result[0] if result and self.single else result or None))
 
         if self.client.role != "Admin":
@@ -269,6 +285,8 @@ class FakeRPC:
 
     def execute(self):
         self.client.rpc_calls.append((self.name, self.params))
+        if self.name in ("school_today", "attendance_face_templates", "save_attendance"):
+            return SimpleNamespace(data=getattr(self.client, self.name)(**self.params))
         target = next(
             profile for profile in self.client.profiles
             if profile["id"] == self.params["target_user_id"]
@@ -312,6 +330,9 @@ class FakeClient:
                 {"id": "subject-002", "subject_name": "Mathematics", "subject_code": "MATH", "class_id": "class-11a", "teacher_id": "teacher-001", "description": None, "created_at": "2026-01-02T00:00:00Z"},
             ],
             "face_templates": [],
+            "attendance_sessions": [],
+            "attendance_records": [],
+            "attendance_changes": [],
         }
         self.users = [
             self.auth.user,
@@ -337,8 +358,99 @@ class FakeClient:
         )
         return assigned
 
+    TODAY = "2026-02-02"
+
+    def can_take(self, subject_id):
+        subject = next(row for row in self.tables["subjects"] if row["id"] == subject_id)
+        led = next(row for row in self.tables["classes"] if row["id"] == subject["class_id"])
+        own = {
+            row["id"] for row in self.tables["teachers"]
+            if row.get("profile_id") == self.current_user_id
+        }
+        return self.role == "Admin" or bool(own & {subject["teacher_id"], led["class_teacher_id"]})
+
+    def school_today(self):
+        return self.TODAY
+
+    def attendance_face_templates(self, target_subject_id, target_model):
+        if not self.can_take(target_subject_id):
+            return []
+        subject = next(row for row in self.tables["subjects"] if row["id"] == target_subject_id)
+        members = {row["id"] for row in self.tables["students"] if row["class_id"] == subject["class_id"]}
+        return [
+            row for row in self.tables["face_templates"]
+            if row["student_id"] in members and row["model_name"] == target_model
+        ]
+
+    def save_attendance(self, target_subject_id, target_date, expected_version, entries):
+        """A simple stand-in. The real rules are in schema.sql."""
+        sessions, records = self.tables["attendance_sessions"], self.tables["attendance_records"]
+        session = next(
+            (row for row in sessions
+             if (row["subject_id"], row["session_date"]) == (target_subject_id, target_date)),
+            None,
+        )
+        if not self.can_take(target_subject_id):
+            raise APIError({"code": "42501", "message": "denied"})
+        if (session["version"] if session else 0) != expected_version:
+            raise APIError({"code": "SA409", "message": "conflict"})
+        if session is None:
+            subject = next(row for row in self.tables["subjects"] if row["id"] == target_subject_id)
+            session = {
+                "id": f"session-{len(sessions) + 1}", "subject_id": target_subject_id,
+                "class_id": subject["class_id"], "session_date": target_date, "version": 0,
+                "taken_by": self.current_user_id,
+            }
+            sessions.append(session)
+        session.update(version=session["version"] + 1, updated_by=self.current_user_id,
+                       updated_at="2026-02-02T04:00:00+00:00")
+        for entry in entries:
+            old = next((row for row in records if row["session_id"] == session["id"]
+                        and row["student_id"] == entry["student_id"]), None)
+            if session["version"] > 1 and (old or {}).get("status") != entry["status"]:
+                self.tables["attendance_changes"].append({
+                    "id": f"change-{len(self.tables['attendance_changes']) + 1}",
+                    "session_id": session["id"], "student_id": entry["student_id"],
+                    "old_status": old and old["status"], "new_status": entry["status"],
+                    "changed_by": self.current_user_id, "changed_at": session["updated_at"],
+                })
+            if old is None:
+                records.append({"id": f"record-{len(records) + 1}", "session_id": session["id"], **entry})
+            elif old["status"] != entry["status"]:
+                old.update(entry)
+        return session["version"]
+
+    def visible_attendance(self, name):
+        sessions = {row["id"]: row for row in self.tables["attendance_sessions"]}
+        own = {
+            row["id"] for row in self.tables["students"]
+            if self.role == "Student" and row.get("profile_id") == self.current_user_id
+        }
+        records = [
+            row for row in self.tables["attendance_records"]
+            if row["student_id"] in own
+            or self.role != "Student" and self.can_take(sessions[row["session_id"]]["subject_id"])
+        ]
+        if name == "attendance_changes":
+            return list(self.tables[name]) if self.role == "Admin" else []
+        if name == "attendance_details":
+            fields = ("class_id", "subject_id", "session_date")
+            return [
+                {**row, **{field: sessions[row["session_id"]][field] for field in fields}}
+                for row in records
+            ]
+        rows = []
+        for session in sessions.values():
+            statuses = [row["status"] for row in records if row["session_id"] == session["id"]]
+            if statuses:
+                rows.append({**session, **{
+                    status.lower(): statuses.count(status)
+                    for status in ("Present", "Late", "Absent", "Excused")
+                }})
+        return rows
+
     def table(self, name):
-        if name not in self.tables:
+        if name not in (*self.tables, "attendance_summary", "attendance_details"):
             raise AssertionError(f"Unexpected table: {name}")
         return FakeQuery(self, name)
 
@@ -404,6 +516,7 @@ class PrototypeTests(unittest.TestCase):
         self.client_patch.start()
         self.admin_patch.start()
         self.photo = None
+        self.photo_count = 0
         for target in (
             patch("face_ui.load_engine", return_value=FakeFaceEngine()),
             patch("face_ui.st.camera_input", side_effect=self.take_photo),
@@ -423,7 +536,10 @@ class PrototypeTests(unittest.TestCase):
 
     def take_photo(self, *_args, **_kwargs):
         photo, self.photo = self.photo, None
-        return None if photo is None else SimpleNamespace(getvalue=lambda: photo)
+        if photo is None:
+            return None
+        self.photo_count += 1
+        return SimpleNamespace(getvalue=lambda: photo, file_id=f"photo-{self.photo_count}")
 
     def photograph(self, *photos):
         for photo in photos:
@@ -466,7 +582,7 @@ class PrototypeTests(unittest.TestCase):
             for page in options:
                 with self.subTest(role=role, page=page):
                     self.navigate(page)
-                    if page in ("Face Attendance", "Voice Attendance"):
+                    if page == "Voice Attendance":
                         self.assertTrue(self.app.button[0].disabled)
                     if page in ("Attendance Records", "Reports & Analytics"):
                         self.assertTrue(self.app.info)
@@ -619,6 +735,126 @@ class PrototypeTests(unittest.TestCase):
         with patch.dict("os.environ", {"FACE_ENCRYPTION_KEY": "bad"}):
             self.navigate("Face Registration")
         self.assertIn("encryption key", self.app.error[0].value)
+
+    def add_classmates(self):
+        """Class 10-A gets three students; Aanya and Bina have registered faces."""
+        for number, name in ((3, "Bina Rai"), (4, "Chetan Lama")):
+            self.fake.tables["students"].append({
+                "id": f"student-00{number}", "student_number": f"ST00{number}", "profile_id": None,
+                "full_name": name, "email": None, "phone": None, "class_id": "class-10a",
+                "roll_number": str(number), "enrollment_date": "2026-01-01", "created_at": "2026-01-01",
+            })
+        self.navigate("Face Registration")
+        for student_id, person in (("student-001", b"A"), ("student-003", b"B")):
+            self.register_face(student_id, person)
+            self.app.button(key="face_save").click().run()
+
+    def open_attendance(self, role="Teacher", subject="subject-001"):
+        self.select_role(role)
+        self.navigate("Face Attendance")
+        self.app.selectbox(key="attendance_subject").set_value(subject).run()
+        self.assertEqual(len(self.app.exception), 0)
+
+    def status(self, student_id):
+        number = self.app.session_state["attendance_draft"]["round"]
+        return self.app.radio(key=f"attendance_{number}_{student_id}")
+
+    def saved_statuses(self):
+        return {
+            row["student_id"]: (row["status"], row["method"])
+            for row in self.fake.tables["attendance_records"]
+        }
+
+    def test_teacher_takes_attendance_from_photos(self):
+        self.add_classmates()
+        self.open_attendance()
+        self.assertTrue(self.app.button(key="attendance_save").disabled)
+
+        self.photograph(b"AZ")
+        self.assertIn("1 of 2", self.app.success[0].value)
+        self.assertEqual(self.status("student-001").value, "Present")
+        self.assertIsNone(self.status("student-003").value)
+        self.photograph(b"AB")
+        self.assertEqual(self.status("student-003").value, "Present")
+
+        # The teacher's own choice is not undone by another photo.
+        self.status("student-001").set_value("Late").run()
+        self.photograph(b"A")
+        self.assertEqual(self.status("student-001").value, "Late")
+        self.assertTrue(self.app.button(key="attendance_save").disabled)
+        self.app.button(key="attendance_mark_absent").click().run()
+        self.assertEqual(self.app.metric[4].value, "0")
+        self.app.button(key="attendance_save").click().run()
+
+        self.assertEqual(len(self.app.exception), 0)
+        self.assertIn("Saved attendance", self.app.success[0].value)
+        self.assertFalse(self.app.toggle[0].value)
+        self.assertEqual(self.saved_statuses(), {
+            "student-001": ("Late", "Manual"),
+            "student-003": ("Present", "Face"),
+            "student-004": ("Absent", "Manual"),
+        })
+
+    def test_saved_attendance_can_be_corrected_and_is_logged(self):
+        self.add_classmates()
+        self.open_attendance()
+        self.photograph(b"AB")
+        self.app.button(key="attendance_mark_absent").click().run()
+        self.app.button(key="attendance_save").click().run()
+        self.assertTrue(self.app.button(key="attendance_save").disabled)
+        self.status("student-004").set_value("Excused").run()
+        self.app.button(key="attendance_save").click().run()
+        self.assertEqual(self.saved_statuses()["student-004"], ("Excused", "Manual"))
+        self.assertEqual(self.saved_statuses()["student-001"], ("Present", "Face"))
+        change = self.fake.tables["attendance_changes"]
+        self.assertEqual(
+            [(row["student_id"], row["old_status"], row["new_status"], row["changed_by"]) for row in change],
+            [("student-004", "Absent", "Excused", "user-003")],
+        )
+
+    def test_choices_survive_leaving_the_page_but_not_another_subject(self):
+        self.add_classmates()
+        self.open_attendance()
+        self.status("student-004").set_value("Excused").run()
+        self.navigate("Dashboard")
+        self.navigate("Face Attendance")
+        self.app.selectbox(key="attendance_subject").set_value("subject-001").run()
+        self.assertEqual(self.status("student-004").value, "Excused")
+        self.app.selectbox(key="attendance_subject").set_value("subject-002").run()
+        self.app.selectbox(key="attendance_subject").set_value("subject-001").run()
+        self.assertIsNone(self.status("student-004").value)
+
+    def test_attendance_saved_by_someone_else_is_not_overwritten(self):
+        self.open_attendance()
+        self.status("student-001").set_value("Present").run()
+        self.fake.save_attendance("subject-001", self.fake.TODAY, 0, [
+            {"student_id": "student-001", "status": "Absent", "method": "Manual"},
+        ])
+        self.app.button(key="attendance_save").click().run()
+        self.assertIn("someone else", self.app.warning[0].value)
+        self.assertEqual(self.saved_statuses()["student-001"][0], "Absent")
+        self.app.button(key="attendance_reload").click().run()
+        self.assertEqual(self.status("student-001").value, "Absent")
+
+    def test_only_an_admin_can_choose_another_day(self):
+        self.open_attendance()
+        self.assertFalse(self.app.date_input)
+        self.open_attendance(role="Admin")
+        self.app.date_input(key="attendance_date").set_value(date(2026, 1, 20)).run()
+        self.status("student-001").set_value("Present").run()
+        self.app.button(key="attendance_save").click().run()
+        self.assertEqual(self.fake.tables["attendance_sessions"][0]["session_date"], "2026-01-20")
+
+    def test_attendance_works_by_hand_when_faces_cannot_be_used(self):
+        self.open_attendance()
+        self.photograph(b"A")
+        self.assertIn("No faces are registered", self.app.warning[0].value)
+        with patch.dict("os.environ", {"FACE_ENCRYPTION_KEY": "bad"}):
+            self.photograph(b"A")
+        self.assertIn("by hand", self.app.error[0].value)
+        self.status("student-001").set_value("Present").run()
+        self.app.button(key="attendance_save").click().run()
+        self.assertEqual(self.saved_statuses(), {"student-001": ("Present", "Manual")})
 
     def test_settings_persist_when_navigating(self):
         self.navigate("Settings")

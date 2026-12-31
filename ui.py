@@ -80,10 +80,6 @@ def attendance_placeholder(method):
         )
 
 
-def face_page():
-    attendance_placeholder("Face")
-
-
 def voice_page():
     attendance_placeholder("Voice")
 
@@ -133,14 +129,14 @@ def settings_page():
     table(pd.DataFrame([
         {"Feature": "Academic records", "Status": "Supabase-backed"},
         {"Feature": "Face registration", "Status": "Available to Admins"},
-        {"Feature": "Face and voice attendance", "Status": "Planned"},
+        {"Feature": "Face attendance", "Status": "Available to teachers and Admins"},
+        {"Feature": "Voice attendance", "Status": "Planned"},
         {"Feature": "Attendance history and analytics", "Status": "Planned"},
     ]))
     st.caption("Page access is enforced by the app and Supabase row-level security.")
 
 
 PAGE_RENDERERS = {
-    "Face Attendance": face_page,
     "Voice Attendance": voice_page,
     "Attendance Records": records_page,
     "Reports & Analytics": reports_page,
