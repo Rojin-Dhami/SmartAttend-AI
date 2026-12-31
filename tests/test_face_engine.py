@@ -1,14 +1,12 @@
-import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 import cv2
-import httpx
 import numpy as np
 
 import face_engine
-from face_engine import FaceEngine, GroupFace, ModelError, PhotoError, find_match, match_group
+from face_engine import FaceEngine, GroupFace, PhotoError, find_match, match_group
 
 
 def unit(*values):
@@ -156,41 +154,6 @@ class MatchTests(unittest.TestCase):
     def test_one_lucky_photo_is_not_enough(self):
         template = [unit(1), unit(0, 1), unit(0, 0, 1)]
         self.assertIsNone(find_match(unit(1), {"a": template})[0])
-
-
-class ModelDownloadTests(unittest.TestCase):
-    def download(self, content, status=200):
-        class Response:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *_args):
-                return False
-
-            def raise_for_status(self):
-                if status != 200:
-                    raise httpx.HTTPError("unavailable")
-
-            def iter_bytes(self):
-                yield content
-
-        return patch.object(face_engine.httpx, "stream", return_value=Response())
-
-    def test_download_is_verified_and_reused(self):
-        good = b"model"
-        sha256 = face_engine.hashlib.sha256(good).hexdigest()
-        with tempfile.TemporaryDirectory() as folder, patch.object(
-            face_engine, "MODELS_DIR", Path(folder)
-        ), patch.dict(face_engine.MODEL_SHA256, {face_engine.DETECTOR_MODEL: sha256}):
-            for content, status in ((b"tampered", 200), (good, 503)):
-                with self.download(content, status), self.assertRaises(ModelError):
-                    face_engine.ensure_model(face_engine.DETECTOR_MODEL)
-                self.assertEqual(list(Path(folder).iterdir()), [])
-            with self.download(good) as stream:
-                face_engine.ensure_model(face_engine.DETECTOR_MODEL)
-                path = face_engine.ensure_model(face_engine.DETECTOR_MODEL)
-                self.assertEqual(path.read_bytes(), good)
-                stream.assert_called_once()
 
 
 if __name__ == "__main__":

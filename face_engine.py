@@ -1,17 +1,15 @@
 """Face detection, photo checks, embeddings, and matching. Runs locally with OpenCV."""
 
-import hashlib
-import os
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
 
 import cv2
-import httpx
 import numpy as np
 
+from model_files import ModelError, ensure_file
 
-MODELS_DIR = Path(__file__).resolve().parent / "models"
+
 MODEL_NAME = "sface_2021dec"
 MODEL_BASE_URL = (
     "https://media.githubusercontent.com/media/opencv/opencv_zoo/"
@@ -51,10 +49,6 @@ MATCH_MARGIN = 0.05
 SAME_PERSON_THRESHOLD = 0.363
 
 
-class ModelError(RuntimeError):
-    """Raised when the face models cannot be downloaded or verified."""
-
-
 class PhotoError(ValueError):
     """Raised when a photo is not suitable. The message is shown to the user."""
 
@@ -65,37 +59,9 @@ class GroupFace:
     embedding: np.ndarray | None  # None when the face is too small to match
 
 
-def _is_valid_model(path: Path, sha256: str) -> bool:
-    return path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == sha256
-
-
 def ensure_model(model: str) -> Path:
-    """Return the local model file, downloading and verifying it when needed."""
-    path = MODELS_DIR / Path(model).name
-    sha256 = MODEL_SHA256[model]
-    if _is_valid_model(path, sha256):
-        return path
-
-    MODELS_DIR.mkdir(exist_ok=True)
-    partial = path.with_name(f"{path.name}.{os.getpid()}.part")
-    try:
-        with httpx.stream(
-            "GET", MODEL_BASE_URL + model, follow_redirects=True, timeout=60
-        ) as response:
-            response.raise_for_status()
-            with partial.open("wb") as file:
-                for chunk in response.iter_bytes():
-                    file.write(chunk)
-        if not _is_valid_model(partial, sha256):
-            raise ModelError("A downloaded face model failed its safety check. Try again.")
-        partial.replace(path)
-    except (httpx.HTTPError, OSError) as error:
-        raise ModelError(
-            "Could not download the face models. Check the internet connection and try again."
-        ) from error
-    finally:
-        partial.unlink(missing_ok=True)
-    return path
+    """Return the local path of one of the face models."""
+    return ensure_file(MODEL_BASE_URL + model, MODEL_SHA256[model])
 
 
 def _shrink(image: np.ndarray, max_side: int) -> tuple[np.ndarray, float]:

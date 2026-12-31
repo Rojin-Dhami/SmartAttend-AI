@@ -32,7 +32,7 @@ htmlcov/
 Thumbs.db
 Desktop.ini
 
-# Downloaded face models (37 MB; face_engine.py fetches them)
+# Downloaded AI models (model_files.py fetches them)
 models/
 
 # Private student data (use "git add -f" for a sample file with fake data)
