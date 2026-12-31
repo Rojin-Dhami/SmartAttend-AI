@@ -84,16 +84,32 @@ def save_template(
         create_record(client, "face_templates", values)
 
 
+def _decrypt_rows(
+    cipher: Fernet, rows: list[dict[str, Any]] | None
+) -> dict[str, list[np.ndarray]]:
+    return {
+        row["student_id"]: decrypt_template(cipher, row["student_id"], row["encrypted_template"])
+        for row in rows or []
+    }
+
+
+def load_subject_templates(
+    client: Client, cipher: Fernet, subject_id: str
+) -> dict[str, list[np.ndarray]]:
+    """Faces of one subject's class. The database checks who is asking."""
+    result = client.rpc(
+        "attendance_face_templates",
+        {"target_subject_id": subject_id, "target_model": MODEL_NAME},
+    ).execute()
+    return _decrypt_rows(cipher, result.data)
+
+
 def load_templates(client: Client, cipher: Fernet) -> dict[str, list[np.ndarray]]:
-    """Return decrypted embeddings by student ID, for the current model only."""
+    """Return every student's embeddings, for the current model only. Admins only."""
     result = (
         client.table("face_templates")
         .select("student_id, encrypted_template")
         .eq("model_name", MODEL_NAME)
         .execute()
     )
-    rows: list[dict[str, Any]] = result.data or []
-    return {
-        row["student_id"]: decrypt_template(cipher, row["student_id"], row["encrypted_template"])
-        for row in rows
-    }
+    return _decrypt_rows(cipher, result.data)
