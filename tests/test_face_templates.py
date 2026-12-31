@@ -17,9 +17,11 @@ from database.face_templates import (
     load_templates,
     save_template,
 )
+from database.voice_templates import load_voices, save_voice
 from face_engine import EMBEDDING_SIZE
 from scripts.create_face_key import add_key
 from tests.test_database_queries import QueryClient
+from voice_engine import VOICE_EMBEDDING_SIZE
 
 
 def embeddings(count=3):
@@ -61,6 +63,18 @@ class FaceTemplateTests(unittest.TestCase):
             decrypt_template(self.cipher, "s1", encrypted[:-8] + "AAAAAAA=")
         with self.assertRaises(FaceKeyError):
             decrypt_template(self.cipher, "s2", encrypted)
+
+    def test_voices_are_encrypted_and_cannot_be_swapped_with_faces(self):
+        self.client.rows["voice_templates"] = []
+        voice = [np.ones(VOICE_EMBEDDING_SIZE, dtype=np.float32)] * 3
+        save_voice(self.client, self.cipher, "s1", voice, "Student", "admin")
+        save_voice(self.client, self.cipher, "s1", voice[:2], "Student", "admin")
+        row, = self.client.rows["voice_templates"]
+        self.assertEqual(row["recording_count"], 2)
+        np.testing.assert_allclose(load_voices(self.client, self.cipher)["s1"], voice[:2])
+        row["encrypted_template"] = encrypt_template(self.cipher, "s1", embeddings())
+        with self.assertRaises(FaceKeyError):
+            load_voices(self.client, self.cipher)
 
     def test_missing_or_invalid_key_is_reported(self):
         with patch.object(face_templates, "read_secret", return_value=""):

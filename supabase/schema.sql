@@ -504,9 +504,16 @@ create table if not exists public.attendance_records (
     session_id uuid not null references public.attendance_sessions (id) on delete cascade,
     student_id uuid not null references public.students (id) on delete cascade,
     status text not null check (status in ('Present', 'Late', 'Absent', 'Excused')),
-    method text not null check (method in ('Face', 'Manual')),
+    method text not null,
     unique (session_id, student_id)
 );
+
+-- Set separately so that a database created before voice attendance is updated too.
+alter table public.attendance_records
+    drop constraint if exists attendance_records_method_check;
+alter table public.attendance_records
+    add constraint attendance_records_method_check
+    check (method in ('Face', 'Voice', 'Manual'));
 
 create table if not exists public.attendance_changes (
     id uuid primary key default gen_random_uuid(),
@@ -837,6 +844,58 @@ join public.attendance_sessions session on session.id = record.session_id;
 revoke all on table public.attendance_summary, public.attendance_details
     from public, anon, authenticated;
 grant select on table public.attendance_summary, public.attendance_details to authenticated;
+
+-- 10. Voice templates: encrypted voice numbers, never audio. Same rules as faces.
+create table if not exists public.voice_templates (
+    id uuid primary key default gen_random_uuid(),
+    student_id uuid not null unique references public.students (id) on delete cascade,
+    encrypted_template text not null,
+    model_name text not null,
+    recording_count smallint not null check (recording_count > 0),
+    consent_given_by text not null
+        check (consent_given_by in ('Student', 'Parent or guardian')),
+    consent_at timestamptz not null default now(),
+    registered_by uuid references public.profiles (id) on delete set null,
+    created_at timestamptz not null default now()
+);
+
+alter table public.voice_templates enable row level security;
+revoke all on table public.voice_templates from public, anon, authenticated;
+grant select, insert, update, delete on table public.voice_templates to authenticated;
+
+drop policy if exists "Admins manage voice templates" on public.voice_templates;
+create policy "Admins manage voice templates"
+    on public.voice_templates
+    for all
+    to authenticated
+    using ((select public.is_active_admin()))
+    with check (
+        (select public.is_active_admin())
+        and registered_by = (select auth.uid())
+    );
+
+-- Encrypted voice templates for one subject's class, like attendance_face_templates.
+create or replace function public.attendance_voice_templates(
+    target_subject_id uuid,
+    target_model text
+)
+returns table (student_id uuid, encrypted_template text)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+    select voice.student_id, voice.encrypted_template
+    from public.voice_templates voice
+    join public.students student on student.id = voice.student_id
+    join public.subjects subject on subject.class_id = student.class_id
+    where subject.id = target_subject_id
+      and voice.model_name = target_model
+      and public.can_take_attendance(target_subject_id);
+$$;
+
+revoke execute on function public.attendance_voice_templates(uuid, text) from public, anon;
+grant execute on function public.attendance_voice_templates(uuid, text) to authenticated;
 
 -- First Admin bootstrap: run manually in the trusted Supabase SQL Editor
 -- after that person has registered and verified their email.

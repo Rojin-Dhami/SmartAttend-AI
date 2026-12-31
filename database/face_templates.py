@@ -43,20 +43,31 @@ def encrypt_template(cipher: Fernet, student_id: str, embeddings: list[np.ndarra
     return cipher.encrypt(json.dumps(content).encode()).decode()
 
 
-def decrypt_template(cipher: Fernet, student_id: str, encrypted: str) -> list[np.ndarray]:
+def decrypt_template(
+    cipher: Fernet, student_id: str, encrypted: str, size: int = EMBEDDING_SIZE
+) -> list[np.ndarray]:
     try:
         content = json.loads(cipher.decrypt(encrypted.encode()))
     except InvalidToken as error:
         raise FaceKeyError(
-            "Saved face data could not be decrypted. The encryption key has changed "
+            "Saved face or voice data could not be decrypted. The encryption key has changed "
             "or the data was altered."
         ) from error
     embeddings = [np.array(item, dtype=np.float32) for item in content["embeddings"]]
     if content["student_id"] != student_id or any(
-        item.shape != (EMBEDDING_SIZE,) for item in embeddings
+        item.shape != (size,) for item in embeddings
     ):
-        raise FaceKeyError("Saved face data does not belong to this student.")
+        raise FaceKeyError("Saved face or voice data does not belong to this student.")
     return embeddings
+
+
+def store_template(client: Client, table: str, values: dict[str, Any]) -> None:
+    """Create the student's template, or replace the one they already have."""
+    existing = list_records(client, table, {"student_id": values["student_id"]})
+    if existing:
+        update_record(client, table, existing[0]["id"], values)
+    else:
+        create_record(client, table, values)
 
 
 def save_template(
@@ -67,8 +78,7 @@ def save_template(
     consent_given_by: str,
     admin_id: str,
 ) -> None:
-    """Create the student's template, or replace the one they already have."""
-    values = {
+    store_template(client, "face_templates", {
         "student_id": student_id,
         "encrypted_template": encrypt_template(cipher, student_id, embeddings),
         "model_name": MODEL_NAME,
@@ -76,19 +86,16 @@ def save_template(
         "consent_given_by": consent_given_by,
         "consent_at": datetime.now(timezone.utc).isoformat(),
         "registered_by": admin_id,
-    }
-    existing = list_records(client, "face_templates", {"student_id": student_id})
-    if existing:
-        update_record(client, "face_templates", existing[0]["id"], values)
-    else:
-        create_record(client, "face_templates", values)
+    })
 
 
-def _decrypt_rows(
-    cipher: Fernet, rows: list[dict[str, Any]] | None
+def decrypt_rows(
+    cipher: Fernet, rows: list[dict[str, Any]] | None, size: int = EMBEDDING_SIZE
 ) -> dict[str, list[np.ndarray]]:
     return {
-        row["student_id"]: decrypt_template(cipher, row["student_id"], row["encrypted_template"])
+        row["student_id"]: decrypt_template(
+            cipher, row["student_id"], row["encrypted_template"], size
+        )
         for row in rows or []
     }
 
@@ -101,7 +108,7 @@ def load_subject_templates(
         "attendance_face_templates",
         {"target_subject_id": subject_id, "target_model": MODEL_NAME},
     ).execute()
-    return _decrypt_rows(cipher, result.data)
+    return decrypt_rows(cipher, result.data)
 
 
 def load_templates(client: Client, cipher: Fernet) -> dict[str, list[np.ndarray]]:
@@ -112,4 +119,4 @@ def load_templates(client: Client, cipher: Fernet) -> dict[str, list[np.ndarray]
         .eq("model_name", MODEL_NAME)
         .execute()
     )
-    return _decrypt_rows(cipher, result.data)
+    return decrypt_rows(cipher, result.data)
