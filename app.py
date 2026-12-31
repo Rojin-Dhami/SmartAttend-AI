@@ -5,7 +5,7 @@ from pathlib import Path
 import streamlit as st
 
 from admin_ui import render_user_management
-from attendance_ui import face_attendance_page
+from attendance_ui import face_attendance_page, voice_attendance_page
 from auth import restore_authenticated_user, sign_out
 from auth_ui import render_auth_page
 from database.supabase_client import get_supabase_client
@@ -102,6 +102,8 @@ def main():
         voice_registration_page(client, user)
     elif page == "Face Attendance":
         face_attendance_page(client, user)
+    elif page == "Voice Attendance":
+        voice_attendance_page(client, user)
     elif page == "Attendance Records":
         records_page(client, user)
     elif page == "My Profile":

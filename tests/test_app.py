@@ -292,7 +292,7 @@ class FakeRPC:
 
     def execute(self):
         self.client.rpc_calls.append((self.name, self.params))
-        if self.name in ("school_today", "attendance_face_templates", "save_attendance"):
+        if hasattr(self.client, self.name):
             return SimpleNamespace(data=getattr(self.client, self.name)(**self.params))
         target = next(
             profile for profile in self.client.profiles
@@ -380,13 +380,16 @@ class FakeClient:
     def school_today(self):
         return self.TODAY
 
-    def attendance_face_templates(self, target_subject_id, target_model):
+    def attendance_voice_templates(self, target_subject_id, target_model):
+        return self.attendance_face_templates(target_subject_id, target_model, "voice_templates")
+
+    def attendance_face_templates(self, target_subject_id, target_model, table="face_templates"):
         if not self.can_take(target_subject_id):
             return []
         subject = next(row for row in self.tables["subjects"] if row["id"] == target_subject_id)
         members = {row["id"] for row in self.tables["students"] if row["class_id"] == subject["class_id"]}
         return [
-            row for row in self.tables["face_templates"]
+            row for row in self.tables[table]
             if row["student_id"] in members and row["model_name"] == target_model
         ]
 
@@ -612,8 +615,6 @@ class PrototypeTests(unittest.TestCase):
             for page in options:
                 with self.subTest(role=role, page=page):
                     self.navigate(page)
-                    if page == "Voice Attendance":
-                        self.assertTrue(self.app.button[0].disabled)
                     if page in ("Attendance Records", "Reports & Analytics"):
                         self.assertTrue(self.app.info)
 
@@ -857,7 +858,7 @@ class PrototypeTests(unittest.TestCase):
 
         self.assertEqual(len(self.app.exception), 0)
         self.assertIn("Saved attendance", self.app.success[0].value)
-        self.assertFalse(self.app.toggle[0].value)
+        self.assertIn("By hand", [radio.value for radio in self.app.radio])
         self.assertEqual(self.saved_statuses(), {
             "student-001": ("Late", "Manual"),
             "student-003": ("Present", "Face"),
@@ -880,6 +881,76 @@ class PrototypeTests(unittest.TestCase):
             [(row["student_id"], row["old_status"], row["new_status"], row["changed_by"]) for row in change],
             [("student-004", "Absent", "Excused", "user-003")],
         )
+
+    def tool(self, page, value):
+        number = self.app.session_state["attendance_draft"]["round"]
+        self.app.radio(key=f"attendance_tool_{page}_{number}").set_value(value).run()
+
+    def test_voice_roll_call_calls_each_waiting_student(self):
+        self.add_classmates()
+        self.register_voice("student-001", b"A")
+        self.register_voice("student-003", b"B")
+        self.select_role("Teacher")
+        self.navigate("Voice Attendance")
+        self.assertTrue(any("Call: Aanya" in item.value for item in self.app.markdown))
+
+        # A friend answers for Aanya, then there is noise, then she answers herself.
+        self.photograph(b"B")
+        self.assertIn("more like Bina", self.app.warning[0].value)
+        self.photograph(b"noise")
+        self.assertIn("background noise", self.app.warning[0].value)
+        self.photograph(b"Z")
+        self.assertIn("did not match", self.app.warning[0].value)
+        self.assertIsNone(self.status("student-001").value)
+        self.photograph(b"A")
+        self.assertEqual(self.status("student-001").value, "Present")
+
+        self.assertTrue(any("Call: Bina" in item.value for item in self.app.markdown))
+        self.app.button(key="roll_skip").click().run()
+        self.assertTrue(any("Call: Chetan" in item.value for item in self.app.markdown))
+        self.assertIn("No voice is registered", self.app.info[0].value)
+        self.app.button(key="roll_Absent").click().run()
+        self.app.button(key="roll_again").click().run()
+        self.photograph(b"B")
+        self.app.button(key="attendance_save").click().run()
+        self.assertEqual(len(self.app.exception), 0)
+        self.assertEqual(self.saved_statuses(), {
+            "student-001": ("Present", "Voice"),
+            "student-003": ("Present", "Voice"),
+            "student-004": ("Absent", "Manual"),
+        })
+
+    def test_photos_and_voice_share_one_unsaved_list(self):
+        self.add_classmates()
+        self.register_voice("student-003", b"B")
+        self.fake.tables["subjects"].append({
+            "id": "subject-009", "subject_name": "Art", "subject_code": None, "class_id": "class-10a",
+            "teacher_id": "teacher-001", "description": None, "created_at": "2026-01-01",
+        })
+        self.open_attendance()
+        self.photograph(b"A")
+        # English is not the first subject in the list, so it must be remembered.
+        self.navigate("Voice Attendance")
+        self.assertEqual(self.app.selectbox(key="attendance_subject").value, "subject-001")
+        self.assertEqual(self.status("student-001").value, "Present")
+        self.assertTrue(any("Call: Bina" in item.value for item in self.app.markdown))
+        self.photograph(b"B")
+        self.navigate("Face Attendance")
+        self.app.button(key="attendance_mark_absent").click().run()
+        self.app.button(key="attendance_save").click().run()
+        self.assertEqual(self.saved_statuses(), {
+            "student-001": ("Present", "Face"),
+            "student-003": ("Present", "Voice"),
+            "student-004": ("Absent", "Manual"),
+        })
+
+    def test_roll_call_works_by_hand_without_a_key(self):
+        self.select_role("Teacher")
+        with patch.dict("os.environ", {"FACE_ENCRYPTION_KEY": "bad"}):
+            self.navigate("Voice Attendance")
+            self.assertIn("by hand", self.app.error[0].value)
+            self.app.button(key="roll_Late").click().run()
+        self.assertEqual(self.status("student-001").value, "Late")
 
     def test_choices_survive_leaving_the_page_but_not_another_subject(self):
         self.add_classmates()

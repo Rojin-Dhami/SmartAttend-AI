@@ -360,7 +360,7 @@ def students_page(client: Client, current_user: AuthenticatedUser) -> None:
         with st.form("delete_student_record"):
             confirm = st.checkbox(
                 f"Delete {selected['full_name']}'s student record permanently, "
-                "including their attendance and face data."
+                "including their attendance, face, and voice data."
             )
             submitted = st.form_submit_button("Delete student")
         if submitted:

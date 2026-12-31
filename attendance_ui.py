@@ -1,4 +1,7 @@
-"""Face Attendance page: suggest who is present, let the teacher check, then save."""
+"""Face and Voice Attendance: suggest who is present, let the teacher check, then save.
+
+Both pages share one unsaved list, so a teacher can start with photos and finish by voice.
+"""
 
 from datetime import date
 from typing import Any
@@ -18,11 +21,16 @@ from database.attendance import (
     save_attendance,
 )
 from database.face_templates import FaceKeyError, get_cipher, load_subject_templates
+from database.voice_templates import load_subject_voices
 from face_engine import FaceEngine, ModelError, PhotoError, match_group
 from face_ui import _draw_faces, load_engine
 from management_ui import _error_text, _load_records, _show_notice
 from ui import heading, metrics
+from voice_engine import RecordingError, check_voice
+from voice_ui import load_voice_engine
 
+
+PHOTOS, VOICE, BY_HAND = "Class photos", "Voice roll call", "By hand"
 
 SAVE_ERRORS = {
     "42501": "You can only save today's attendance, for subjects or classes you teach.",
@@ -73,8 +81,12 @@ def _new_draft(
         "version": version,
         "round": previous.get("round", 0) + 1,
         "statuses": dict(saved),
-        "suggested": set(),
+        "suggested": {},  # Student ID to "Face" or "Voice".
         "photos": {},
+        "voice_ids": None,  # Students with a registered voice, once loaded.
+        "skipped": set(),
+        "answer": None,  # The last recording checked, and its result.
+        "message": None,
     }
     st.session_state["attendance_draft"] = draft
     return draft
@@ -155,7 +167,7 @@ def _render_photos(
                 continue
             draft["photos"][photo.file_id] = result
             for student_id in result["found"].values():
-                draft["suggested"].add(student_id)
+                draft["suggested"].setdefault(student_id, "Face")
                 # A choice the teacher already made always wins.
                 if draft["statuses"].get(student_id) is None:
                     _set_status(draft, student_id, "Present")
@@ -173,13 +185,109 @@ def _render_photos(
             )
 
 
+def _check_answer(
+    client: Client,
+    draft: dict[str, Any],
+    subject_id: str,
+    student_id: str,
+    names: dict[str, str],
+    data: bytes,
+) -> str | None:
+    """Return None when the voice matches, or a message explaining the problem."""
+    try:
+        embedding = load_voice_engine().embed_recording(data)
+        voices = load_subject_voices(client, get_cipher(), subject_id)
+    except RecordingError as error:
+        return str(error)
+    except (FaceKeyError, ModelError) as error:
+        return str(error)
+    except (APIError, httpx.HTTPError) as error:
+        return _error_text(error, "load voice data")
+    if student_id not in voices:
+        return "This student's voice is no longer registered."
+    result = check_voice(embedding, student_id, voices)
+    if result.matched:
+        return None
+    if result.sounds_like in names:
+        return f"This sounds more like {names[result.sounds_like]}."
+    return "The voice did not match."
+
+
+def _finish_call(draft: dict[str, Any], student_id: str, status: str, message: str) -> None:
+    _set_status(draft, student_id, status)
+    draft["message"] = message
+    draft["answer"] = None
+    st.rerun()
+
+
+def _render_roll_call(
+    client: Client, draft: dict[str, Any], subject_id: str, names: dict[str, str]
+) -> None:
+    if draft["message"]:
+        st.success(draft["message"])
+    waiting = [item for item in names if draft["statuses"][item] is None]
+    if not waiting:
+        st.info("Everyone has a status. Check the list below, then save.")
+        return
+    queue = [item for item in waiting if item not in draft["skipped"]]
+    if not queue:
+        if not st.button(f"Call the {len(waiting)} skipped again", key="roll_again"):
+            return
+        draft["skipped"].clear()
+        queue = waiting
+
+    if draft["voice_ids"] is None:
+        try:
+            draft["voice_ids"] = set(load_subject_voices(client, get_cipher(), subject_id))
+        except FaceKeyError as error:
+            st.error(f"{error} You can still call the roll by hand.")
+        except (APIError, httpx.HTTPError) as error:
+            st.error(
+                f'{_error_text(error, "load voice data")} You can still call the roll by hand.'
+            )
+
+    student_id = queue[0]
+    st.markdown(f"### Call: {names[student_id]}")
+    st.caption(f"Students left: {len(waiting)}")
+    # The buttons come first, so a click is handled before an old recording is checked again.
+    buttons = st.columns(4)
+    for column, status in zip(buttons, ("Present", "Late", "Absent")):
+        if column.button(status, key=f"roll_{status}", width="stretch"):
+            _finish_call(draft, student_id, status, f"{names[student_id]}: {status}, set by hand.")
+    if buttons[3].button("Skip for now", key="roll_skip", width="stretch"):
+        draft["skipped"].add(student_id)
+        draft["message"] = draft["answer"] = None
+        st.rerun()
+
+    if student_id not in (draft["voice_ids"] or ()):
+        st.info("No voice is registered for this student. Use the buttons above.")
+        return
+    audio = st.audio_input(
+        'Record the answer, for example "Present, my name is ..."',
+        key=f"roll_audio_{draft['round']}_{student_id}",
+    )
+    st.caption("Audio is never saved.")
+    if audio is None:
+        return
+    if not draft["answer"] or draft["answer"][0] != audio.file_id:
+        problem = _check_answer(
+            client, draft, subject_id, student_id, names, audio.getvalue()
+        )
+        if problem is None:
+            draft["suggested"][student_id] = "Voice"
+            _finish_call(draft, student_id, "Present", f"{names[student_id]}: voice matched.")
+        draft["answer"] = (audio.file_id, problem)
+    st.warning(f"{draft['answer'][1]} Record again, or decide with the buttons above.")
+
+
 def _render_statuses(draft: dict[str, Any], names: dict[str, str]) -> None:
     for student_id, name in names.items():
         key = _status_key(draft, student_id)
         if key not in st.session_state:
             st.session_state[key] = draft["statuses"][student_id]
         left, right = st.columns([2, 3], vertical_alignment="center")
-        left.markdown(name + (" · :green[from photo]" if student_id in draft["suggested"] else ""))
+        source = {"Face": "photo", "Voice": "voice"}.get(draft["suggested"].get(student_id, ""))
+        left.markdown(name + (f" · :green[from {source}]" if source else ""))
         draft["statuses"][student_id] = right.radio(
             name, STATUSES, index=None, horizontal=True, key=key, label_visibility="collapsed"
         )
@@ -194,9 +302,8 @@ def _save(
             "student_id": student_id,
             "status": draft["statuses"][student_id],
             "method": (
-                "Face"
-                if student_id in draft["suggested"] and draft["statuses"][student_id] == "Present"
-                else "Manual"
+                draft["suggested"].get(student_id, "Manual")
+                if draft["statuses"][student_id] == "Present" else "Manual"
             ),
         }
         for student_id in names
@@ -216,6 +323,15 @@ def _save(
 
 def face_attendance_page(client: Client, current_user: AuthenticatedUser) -> None:
     heading("Face Attendance", "Photograph the class, check the suggestions, then save.")
+    _attendance_page(client, current_user, PHOTOS)
+
+
+def voice_attendance_page(client: Client, current_user: AuthenticatedUser) -> None:
+    heading("Voice Attendance", "Call each name, let the student answer, check, then save.")
+    _attendance_page(client, current_user, VOICE)
+
+
+def _attendance_page(client: Client, current_user: AuthenticatedUser, tool: str) -> None:
     if current_user.role not in ("Admin", "Teacher"):
         st.error("Only teachers and Admins can take attendance.")
         return
@@ -240,8 +356,12 @@ def face_attendance_page(client: Client, current_user: AuthenticatedUser) -> Non
             key=lambda row: (class_names.get(row["class_id"], ""), row["subject_name"]),
         )
     }
+    # Continue with the unsaved list when switching between the two attendance pages.
+    draft = st.session_state.get("attendance_draft") or {}
+    draft_subject, draft_date = draft.get("key") or (None, None)
     subject_id = st.selectbox(
         "Class and subject", list(labels), format_func=lambda value: labels[value],
+        index=list(labels).index(draft_subject) if draft_subject in labels else 0,
         key="attendance_subject",
     )
     class_id = next(row["class_id"] for row in available if row["id"] == subject_id)
@@ -250,7 +370,10 @@ def face_attendance_page(client: Client, current_user: AuthenticatedUser) -> Non
         today = get_school_today(client)
         session_date = today
         if current_user.role == "Admin":
-            session_date = st.date_input("Date", value=today, max_value=today, key="attendance_date")
+            session_date = st.date_input(
+                "Date", value=min(draft_date or today, today), max_value=today,
+                key="attendance_date",
+            )
         else:
             st.caption(f"Date: {today:%d %b %Y}. Only an Admin can change earlier days.")
         session = find_session(client, subject_id, session_date)
@@ -296,11 +419,17 @@ def face_attendance_page(client: Client, current_user: AuthenticatedUser) -> Non
 
     if session:
         st.info("This attendance is already saved. You can correct it below.")
-    # The camera is only drawn when wanted, so it is not left on for saved attendance.
-    if st.toggle(
-        "Use class photos", value=session is None, key=f"attendance_photos_{draft['round']}"
-    ):
+    # The camera is only drawn when chosen, so it is not left on for saved attendance.
+    tools = [PHOTOS, VOICE, BY_HAND]
+    chosen_tool = st.radio(
+        "Mark students with", tools, horizontal=True,
+        index=tools.index(BY_HAND if session else tool),
+        key=f"attendance_tool_{tool}_{draft['round']}",
+    )
+    if chosen_tool == PHOTOS:
         _render_photos(client, draft, subject_id, names)
+    elif chosen_tool == VOICE:
+        _render_roll_call(client, draft, subject_id, names)
 
     st.subheader("Check attendance")
     waiting = [item for item in names if draft["statuses"][item] is None]

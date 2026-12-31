@@ -58,32 +58,6 @@ def valid_email(value):
     return re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", value.strip()) is not None
 
 
-def attendance_placeholder(method):
-    heading(
-        f"{method} Attendance",
-        f"{method} attendance is planned; no camera or microphone is accessed.",
-    )
-    st.info("Preview only. Voice attendance is not available yet.")
-    with st.container(border=True):
-        st.subheader("Planned workflow")
-        st.markdown(
-            "1. Choose an assigned class and subject.\n"
-            "2. Start a consent-aware attendance session.\n"
-            "3. Review suggested matches or roll-call responses.\n"
-            "4. Confirm attendance before saving."
-        )
-        st.button(
-            f"Start {method.lower()} attendance",
-            disabled=True,
-            width="stretch",
-            type="primary",
-        )
-
-
-def voice_page():
-    attendance_placeholder("Voice")
-
-
 def reports_page():
     heading("Reports & Analytics", "Attendance trends and summaries are planned for a later stage.")
     st.info("Reports are intentionally empty; no sample figures are presented as institutional data.")
@@ -123,9 +97,8 @@ def settings_page():
     st.subheader("Feature status")
     table(pd.DataFrame([
         {"Feature": "Academic records", "Status": "Supabase-backed"},
-        {"Feature": "Face registration", "Status": "Available to Admins"},
-        {"Feature": "Face attendance", "Status": "Available to teachers and Admins"},
-        {"Feature": "Voice attendance", "Status": "Planned"},
+        {"Feature": "Face and voice registration", "Status": "Available to Admins"},
+        {"Feature": "Face and voice attendance", "Status": "Available to teachers and Admins"},
         {"Feature": "Attendance history", "Status": "Available"},
         {"Feature": "Reports and analytics", "Status": "Planned"},
     ]))
@@ -133,7 +106,6 @@ def settings_page():
 
 
 PAGE_RENDERERS = {
-    "Voice Attendance": voice_page,
     "Reports & Analytics": reports_page,
     "Settings": settings_page,
 }

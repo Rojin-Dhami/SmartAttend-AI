@@ -33,6 +33,7 @@ from ui import heading, metrics
 
 # Keep this the same as school_today() in supabase/schema.sql.
 SCHOOL_TIME_ZONE = ZoneInfo("Asia/Kathmandu")
+METHOD_NAMES = {"Face": "Photo", "Voice": "Voice", "Manual": "Hand"}
 
 
 def _school_time(value: str) -> str:
@@ -180,7 +181,7 @@ def _render_sessions(
         {"student_id": "Student", "status": "Status", "method": "Marked by"},
         {
             "student_id": [names.get(row["student_id"], _student_name(None)) for row in records],
-            "method": ["Photo" if row["method"] == "Face" else "Hand" for row in records],
+            "method": [METHOD_NAMES[row["method"]] for row in records],
         },
     )
     if current_user.role == "Admin":
