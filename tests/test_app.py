@@ -11,6 +11,7 @@ from streamlit.testing.v1 import AppTest
 from supabase_auth.errors import AuthRetryableError, AuthWeakPasswordError
 
 from face_engine import EMBEDDING_SIZE, GroupFace, PhotoError
+from voice_engine import VOICE_EMBEDDING_SIZE, RecordingError
 
 
 APP = Path(__file__).resolve().parents[1] / "app.py"
@@ -336,6 +337,7 @@ class FakeClient:
                 {"id": "subject-002", "subject_name": "Mathematics", "subject_code": "MATH", "class_id": "class-11a", "teacher_id": "teacher-001", "description": None, "created_at": "2026-01-02T00:00:00Z"},
             ],
             "face_templates": [],
+            "voice_templates": [],
             "attendance_sessions": [],
             "attendance_records": [],
             "attendance_changes": [],
@@ -508,6 +510,17 @@ class FakeFaceEngine:
         return np.zeros((40, 200, 3), np.uint8), faces
 
 
+class FakeVoiceEngine:
+    """Audio bytes name the speaker, so tests need no real voices or models."""
+
+    def embed_recording(self, data, _min_seconds=1.0):
+        if data == b"noise":
+            raise RecordingError("There is too much background noise.")
+        vector = np.zeros(VOICE_EMBEDDING_SIZE, dtype=np.float32)
+        vector[data[0]] = 1
+        return vector
+
+
 class PrototypeTests(unittest.TestCase):
     def setUp(self):
         self.fake = FakeClient()
@@ -525,6 +538,8 @@ class PrototypeTests(unittest.TestCase):
         self.photo_count = 0
         for target in (
             patch("face_ui.load_engine", return_value=FakeFaceEngine()),
+            patch("voice_ui.load_voice_engine", return_value=FakeVoiceEngine()),
+            patch("voice_ui.st.audio_input", side_effect=self.take_photo),
             patch("face_ui.st.camera_input", side_effect=self.take_photo),
             patch.dict("os.environ", {"FACE_ENCRYPTION_KEY": Fernet.generate_key().decode()}),
         ):
@@ -556,6 +571,14 @@ class PrototypeTests(unittest.TestCase):
     def give_consent(self):
         next(c for c in self.app.checkbox if c.label.startswith("They agreed")).check().run()
 
+    def register_voice(self, student_id, person):
+        self.navigate("Voice Registration")
+        self.app.selectbox(key="voice_student").set_value(student_id).run()
+        self.give_consent()
+        self.photograph(person, person, person)
+        self.app.button(key="voice_save").click().run()
+        self.assertEqual(len(self.app.exception), 0)
+
     def register_face(self, student_id, person):
         self.app.selectbox(key="face_student").set_value(student_id).run()
         self.give_consent()
@@ -583,6 +606,7 @@ class PrototypeTests(unittest.TestCase):
                 self.assertNotIn("Teachers", options)
                 self.assertNotIn("User Management", options)
                 self.assertNotIn("Face Registration", options)
+                self.assertNotIn("Voice Registration", options)
             if role == "Admin":
                 self.assertIn("User Management", options)
             for page in options:
@@ -736,6 +760,45 @@ class PrototypeTests(unittest.TestCase):
         self.app.checkbox(key="face_delete_student-001").check()
         next(b for b in self.app.button if b.label == "Delete face").click().run()
         self.assertEqual(self.fake.tables["face_templates"], [])
+
+    def test_voice_registration_needs_consent_and_one_speaker(self):
+        self.navigate("Voice Registration")
+        self.photograph(b"A")
+        self.assertEqual(self.app.session_state["voice_capture"]["embeddings"], [])
+        self.photo = None
+        self.give_consent()
+        self.photograph(b"noise")
+        self.assertIn("background noise", self.app.error[0].value)
+        self.photograph(b"A", b"B")
+        self.assertIn("same person", self.app.error[0].value)
+        self.photograph(b"A", b"A")
+        self.app.button(key="voice_save").click().run()
+        voice, = self.fake.tables["voice_templates"]
+        self.assertEqual(
+            (voice["student_id"], voice["registered_by"], voice["recording_count"]),
+            ("student-001", "user-001", 3),
+        )
+        self.assertEqual(self.fake.tables["face_templates"], [])
+
+    def test_voice_match_duplicate_warning_and_delete(self):
+        self.register_voice("student-001", b"A")
+        self.app.selectbox(key="voice_student").set_value("student-002").run()
+        self.give_consent()
+        self.photograph(b"A", b"A", b"A")
+        self.assertIn("Aanya Shah", self.app.warning[0].value)
+        self.assertTrue(self.app.button(key="voice_save").disabled)
+
+        self.app.radio(key="voice_view").set_value("Test match").run()
+        self.photograph(b"A")
+        self.assertIn("Aanya Shah", self.app.success[0].value)
+        self.photograph(b"B")
+        self.assertIn("No confident match", self.app.warning[0].value)
+
+        self.app.radio(key="voice_view").set_value("Registered voices").run()
+        self.assertEqual(list(self.app.dataframe[0].value["Voice"]), ["Registered", "Not registered"])
+        self.app.checkbox(key="voice_delete_student-001").check()
+        next(b for b in self.app.button if b.label == "Delete voice").click().run()
+        self.assertEqual(self.fake.tables["voice_templates"], [])
 
     def test_missing_face_key_is_explained(self):
         with patch.dict("os.environ", {"FACE_ENCRYPTION_KEY": "bad"}):

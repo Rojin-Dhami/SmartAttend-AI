@@ -1,6 +1,6 @@
 """Admin page for registering student faces and testing matches."""
 
-from typing import Any
+from typing import Any, Callable
 
 import cv2
 import httpx
@@ -56,25 +56,29 @@ def load_engine() -> FaceEngine:
     return FaceEngine()
 
 
-def _new_capture(student_id: str) -> dict[str, Any]:
-    """Start again with no photos. A new round gives the widgets fresh keys."""
-    previous = st.session_state.get("face_capture", {})
+def _new_capture(student_id: str, kind: str = "face") -> dict[str, Any]:
+    """Start again with nothing captured. A new round gives the widgets fresh keys."""
+    previous = st.session_state.get(f"{kind}_capture", {})
     capture = {
         "student_id": student_id,
         "round": previous.get("round", 0) + 1,
         "embeddings": [],
     }
-    st.session_state["face_capture"] = capture
+    st.session_state[f"{kind}_capture"] = capture
     return capture
 
 
-def _load_saved_faces(client: Client, cipher: Fernet) -> dict[str, list[np.ndarray]] | None:
+def _load_saved(
+    client: Client,
+    cipher: Fernet,
+    load: Callable[[Client, Fernet], dict[str, list[np.ndarray]]] = load_templates,
+) -> dict[str, list[np.ndarray]] | None:
     try:
-        return load_templates(client, cipher)
+        return load(client, cipher)
     except FaceKeyError as error:
         st.error(str(error))
     except (APIError, httpx.HTTPError) as error:
-        st.error(_error_text(error, "load face data"))
+        st.error(_error_text(error, "load registered data"))
     return None
 
 
@@ -111,7 +115,7 @@ def _render_save_step(
     capture: dict[str, Any],
     consent_given_by: str,
 ) -> None:
-    saved = _load_saved_faces(client, cipher)
+    saved = _load_saved(client, cipher)
     if saved is None:
         return
     others = {key: value for key, value in saved.items() if key != student["id"]}
@@ -236,7 +240,7 @@ def _render_test_match(
     if not faces:
         st.warning("No faces were found. Try better light or move closer.")
         return
-    saved = _load_saved_faces(client, cipher)
+    saved = _load_saved(client, cipher)
     if saved is None:
         return
     if not saved:
@@ -268,19 +272,22 @@ def _render_test_match(
     )
 
 
-def _face_status(record: dict[str, Any] | None) -> str:
+def _status(record: dict[str, Any] | None, model_name: str) -> str:
     if record is None:
         return "Not registered"
-    return "Registered" if record["model_name"] == MODEL_NAME else "Register again"
+    return "Registered" if record["model_name"] == model_name else "Register again"
 
 
-def _render_saved_faces(
+def _render_saved(
     client: Client,
     students: list[dict[str, Any]],
     names: dict[str, str],
     class_labels: dict[str, str],
     registered: dict[str, dict[str, Any]],
+    kind: str,
+    model_name: str,
 ) -> None:
+    """List who is registered and allow deletion. kind is "face" or "voice"."""
     rows = [registered.get(row["id"]) for row in students]
     _display_table(
         students,
@@ -288,40 +295,43 @@ def _render_saved_faces(
             "student_number": "Student number",
             "full_name": "Full name",
             "class_id": "Class",
-            "face": "Face",
+            "registered": kind.capitalize(),
             "consent": "Consent given by",
             "date": "Date",
         },
         {
             "class_id": [class_labels.get(row.get("class_id"), "Unassigned") for row in students],
-            "face": [_face_status(row) for row in rows],
+            "registered": [_status(row, model_name) for row in rows],
             "consent": [row["consent_given_by"] if row else "" for row in rows],
             "date": [str(row["consent_at"])[:10] if row else "" for row in rows],
         },
     )
     if not registered:
         return
-    with st.expander("Delete a registered face"):
+    with st.expander(f"Delete a registered {kind}"):
         student_id = st.selectbox(
-            "Face to delete",
+            f"{kind.capitalize()} to delete",
             list(registered),
             format_func=lambda value: names.get(value, value),
-            key="face_delete_student",
+            key=f"{kind}_delete_student",
         )
         name = names.get(student_id, "this student")
-        with st.form("delete_face"):
+        with st.form(f"delete_{kind}"):
             confirm = st.checkbox(
-                f"Delete the face data for {name} permanently.", key=f"face_delete_{student_id}"
+                f"Delete the {kind} data for {name} permanently.",
+                key=f"{kind}_delete_{student_id}",
             )
-            submitted = st.form_submit_button("Delete face")
+            submitted = st.form_submit_button(f"Delete {kind}")
         if submitted:
             if not confirm:
                 st.error("Confirm the deletion before continuing.")
             else:
                 _run_write(
-                    "delete the face data",
-                    f"Deleted the face data for {name}.",
-                    lambda: delete_record(client, "face_templates", registered[student_id]["id"]),
+                    f"delete the {kind} data",
+                    f"Deleted the {kind} data for {name}.",
+                    lambda: delete_record(
+                        client, f"{kind}_templates", registered[student_id]["id"]
+                    ),
                 )
 
 
@@ -348,7 +358,9 @@ def face_registration_page(client: Client, current_user: AuthenticatedUser) -> N
         horizontal=True, key="face_view", label_visibility="collapsed",
     )
     if view == "Registered faces":
-        _render_saved_faces(client, students, names, _class_labels(classes), registered)
+        _render_saved(
+            client, students, names, _class_labels(classes), registered, "face", MODEL_NAME
+        )
         return
     try:
         cipher = get_cipher()

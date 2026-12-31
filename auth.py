@@ -41,6 +41,7 @@ def clear_local_session() -> None:
     st.session_state.pop("pending_signup_email", None)
     st.session_state.pop("pending_reset_email", None)
     st.session_state.pop("face_capture", None)
+    st.session_state.pop("voice_capture", None)
     st.session_state.pop("attendance_draft", None)
 
 

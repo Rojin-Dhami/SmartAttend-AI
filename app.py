@@ -19,6 +19,7 @@ from management_ui import (
 )
 from records_ui import records_page
 from ui import PAGE_RENDERERS, apply_style
+from voice_ui import voice_registration_page
 
 
 ROOT = Path(__file__).resolve().parent
@@ -26,7 +27,7 @@ LOGO = ROOT / "assets" / "smartattend-logo.svg"
 ROLE_PAGES = {
     "Admin": [
         "Dashboard", "Students", "Teachers", "Classes & Subjects",
-        "Face Registration", "Face Attendance", "Voice Attendance", "Attendance Records",
+        "Face Registration", "Voice Registration", "Face Attendance", "Voice Attendance", "Attendance Records",
         "Reports & Analytics", "Settings", "My Profile", "User Management",
     ],
     "Teacher": [
@@ -97,6 +98,8 @@ def main():
         classes_page(client, user)
     elif page == "Face Registration":
         face_registration_page(client, user)
+    elif page == "Voice Registration":
+        voice_registration_page(client, user)
     elif page == "Face Attendance":
         face_attendance_page(client, user)
     elif page == "Attendance Records":
