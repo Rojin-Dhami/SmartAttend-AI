@@ -40,7 +40,8 @@ face-based attendance with voice-assisted attendance as an alternative.
 | Voice Registration (Admin): consent, 3 recordings, encrypted template, match test | Implemented |
 | Face and Voice Attendance (teachers and Admins): suggestions, manual check, save | Implemented |
 | Attendance Records: by session or student, corrections log, Admin delete | Implemented |
-| Reports & Analytics | Placeholder page |
+| Reports & Analytics: trend, comparison, low attendance, CSV | Implemented |
+| Dashboard: counts, today's attendance, recent sessions | Implemented |
 | Login that survives a browser refresh | Deliberately deferred |
 
 ## 2. Technology stack
@@ -54,7 +55,7 @@ face-based attendance with voice-assisted attendance as an alternative.
 | Face detection and embeddings | OpenCV (YuNet and SFace models, run locally) | `>=5.1,<6` |
 | Voice embeddings and speech detection | `sherpa-onnx` (CAM++ and Silero models, run locally) | `>=2.0.4,<3` |
 | Face and voice template encryption | `cryptography` (Fernet) | `>=46,<52` |
-| Charts | Altair; declared but **not currently imported** | `>=5.5,<7` |
+| Charts | Altair, used in `reports_ui.py` | `>=5.5,<7` |
 | Database and accounts | Supabase PostgreSQL and Supabase Auth | n/a |
 | Tests | `unittest` and Streamlit `AppTest` | standard library / Streamlit |
 
@@ -80,6 +81,8 @@ management_ui.py            Dashboard, Students, Teachers, Classes & Subjects, M
 admin_ui.py                 User Management (Admin only)
 attendance_ui.py            Face and Voice Attendance pages, which share one unsaved list
 records_ui.py               Attendance Records page
+reports_ui.py               Reports page and the dashboard's attendance section
+attendance_stats.py         Percentages, trends, low attendance, CSV; no Streamlit or database code
 face_ui.py                  Face Registration page (Admin only)
 voice_ui.py                 Voice Registration page (Admin only)
 voice_engine.py             Recording checks, embeddings, and matching; no Streamlit or database code
@@ -179,6 +182,9 @@ When changing the schema:
   with `alter table ... add column if not exists`.
 - For every new table: enable RLS, revoke default access, grant only what is
   needed to `authenticated`, and add policies per role.
+- **Keep policies fast on large tables.** Write `column in (select public.some_ids())`, which
+  runs once per query. Do not call a function with a column as its argument on attendance
+  tables: it runs for every record, and made 30 days of sessions take 17 seconds.
 - `security definer` functions must use `set search_path = ''`, fully qualified
   names, and `revoke execute ... from public, anon`.
 - Tell the user exactly which SQL to run. Never run destructive SQL unasked.
@@ -194,6 +200,7 @@ The app exposes no API of its own. It uses these through the `supabase` client:
 | Enabling/disabling a profile | RPC `admin_set_profile_active(target_user_id, new_is_active)` |
 | Saving attendance | RPC `save_attendance(target_subject_id, target_date, expected_version, entries)` |
 | Today's date for the school | RPC `school_today()` |
+| Totals per student for reports | RPC `attendance_student_totals(start_date, end_date, target_class_id, target_subject_id)` |
 | Encrypted faces or voices for one subject's class | RPC `attendance_face_templates` or `attendance_voice_templates(target_subject_id, target_model)` |
 | Login, sign-up, codes, sign-out | `client.auth.*` |
 | Listing accounts, ban/unban | `admin_client.auth.admin.*` |
@@ -260,6 +267,9 @@ Attendance rules agreed with the user, enforced in `save_attendance`:
 - Teachers save only today's date; Admins can also save past dates.
 - Face and voice matches are **suggestions**. Never mark anyone absent automatically, and never save
   until every student has a status the teacher has seen.
+- Attendance % is (Present + Late) / (Present + Late + Absent); **Excused is left out**. Always
+  use `attendance_stats.py`, so every page shows the same number.
+- Low attendance is below 75% by default, and only after 5 counted sessions.
 - Attendance tables cannot be written directly. Always use the RPC: it saves everything
   or nothing, logs corrections, and rejects an outdated `version`.
 
@@ -354,6 +364,8 @@ There is no build step. "missing ScriptRunContext" warnings in tests are harmles
   on the temporary server. The roll call page was tested with the real engine and public
   voice recordings. On 2027-01-01, registration, roll call, and access rules were checked on
   live Supabase with made-up voice data. **Not checked:** a real microphone.
+- Report totals and the faster attendance policies passed 32 checks on the temporary server
+  with 800 students and 960,000 records. **Not checked** on live Supabase.
 
 | Symptom | Likely cause |
 |---|---|
@@ -382,7 +394,6 @@ Fix these only when asked or when your task touches them. Remove each entry once
 Constraints:
 
 - A browser refresh signs the user out. Do not work around this insecurely.
-- Reports need design decisions before any code.
 - A subject can have only one attendance session per day.
 - `school_today()` in `schema.sql` and `SCHOOL_TIME_ZONE` in `records_ui.py` must match.
 
@@ -418,7 +429,8 @@ Constraints:
 6. Check it as Admin, Teacher, and Student, including with no data.
 7. Add tests, run the full suite, then update this file and `README.md`.
 
-Reports should read `attendance_summary` and `attendance_details` instead of new tables.
+New reports should use `attendance_summary`, `attendance_details`, and
+`attendance_student_totals` instead of new tables. Let the database add up large ranges.
 
 ## 16. Keeping this file current
 

@@ -3,7 +3,8 @@
 SmartAttend AI is a Streamlit attendance-management workspace for schools and
 colleges. The current development stage connects account and academic-directory
 management to Supabase, lets Admins register student faces and voices, and lets
-teachers take attendance by photo, by voice, or by hand. Reports are not implemented yet.
+teachers take attendance by photo, by voice, or by hand. Reports show trends and low
+attendance.
 
 ## Run on Windows
 
@@ -108,7 +109,8 @@ existing authentication flow and **User Management** page.
 - Admin voice registration, with the same rules as faces.
 - Face and voice attendance for teachers and Admins, with a teacher check before saving.
 - Attendance records by session or student, with a log of corrections for Admins.
-- Reports are a placeholder.
+- Reports with trends, class and subject comparison, low attendance, and CSV downloads.
+- Today's attendance and recent sessions on the dashboard.
 - Settings and login tokens remain session-only; durable login is deferred until
   a secure persistent session mechanism is added.
 
@@ -197,6 +199,18 @@ It also works by hand, without photos or voice. The database enforces these rule
 "Today" uses Nepal time. For another place, change `school_today()` in
 `supabase/schema.sql` and `SCHOOL_TIME_ZONE` in `records_ui.py`. A subject can have only
 one session per day.
+
+## Reports
+
+**Reports & Analytics** can be filtered by date, class, and subject. Admins see everything,
+teachers see the subjects they take attendance for, and students see only themselves.
+
+- **Attendance %** = (Present + Late) / (Present + Late + Absent). Excused is left out, so
+  approved leave does not lower anyone's percentage.
+- The trend shows one point per day, or per week (from Sunday) for more than 45 days.
+- **Low attendance** starts at 75%, which can be changed on the page. Students are listed
+  only after 5 sessions, not counting Excused.
+- CSV downloads contain student names. Keep them private.
 
 ## Validate
 
