@@ -561,49 +561,44 @@ as $$
     );
 $$;
 
-create or replace function public.can_view_attendance_session(target_session_id uuid)
-returns boolean
+-- The next three functions return everything the current user may see. Policies use them
+-- as "id in (select ...)", which PostgreSQL works out once per query. Calling a function
+-- for every record instead made a full school year take many seconds.
+create or replace function public.staff_subject_ids()
+returns setof uuid
 language sql
 stable
 security definer
 set search_path = ''
 as $$
-    select exists (
-        select 1
-        from public.attendance_sessions session
-        where session.id = target_session_id
-          and public.can_take_attendance(session.subject_id)
-    );
+    select subject.id
+    from public.subjects subject
+    where public.can_take_attendance(subject.id);
 $$;
 
-create or replace function public.is_own_student_record(target_student_id uuid)
-returns boolean
+create or replace function public.own_student_ids()
+returns setof uuid
 language sql
 stable
 security definer
 set search_path = ''
 as $$
-    select public.is_active_student() and exists (
-        select 1
-        from public.students student
-        where student.id = target_student_id
-          and student.profile_id = (select auth.uid())
-    );
+    select student.id
+    from public.students student
+    where student.profile_id = (select auth.uid())
+      and public.is_active_student();
 $$;
 
-create or replace function public.has_own_attendance_record(target_session_id uuid)
-returns boolean
+create or replace function public.own_attendance_session_ids()
+returns setof uuid
 language sql
 stable
 security definer
 set search_path = ''
 as $$
-    select exists (
-        select 1
-        from public.attendance_records record
-        where record.session_id = target_session_id
-          and public.is_own_student_record(record.student_id)
-    );
+    select record.session_id
+    from public.attendance_records record
+    where record.student_id in (select public.own_student_ids());
 $$;
 
 -- Encrypted templates for one subject's class. The app decrypts them to match faces;
@@ -754,16 +749,16 @@ $$;
 
 revoke execute on function public.school_today() from public, anon;
 revoke execute on function public.can_take_attendance(uuid) from public, anon;
-revoke execute on function public.can_view_attendance_session(uuid) from public, anon;
-revoke execute on function public.is_own_student_record(uuid) from public, anon;
-revoke execute on function public.has_own_attendance_record(uuid) from public, anon;
+revoke execute on function public.staff_subject_ids() from public, anon;
+revoke execute on function public.own_student_ids() from public, anon;
+revoke execute on function public.own_attendance_session_ids() from public, anon;
 revoke execute on function public.attendance_face_templates(uuid, text) from public, anon;
 revoke execute on function public.save_attendance(uuid, date, integer, jsonb) from public, anon;
 grant execute on function public.school_today() to authenticated;
 grant execute on function public.can_take_attendance(uuid) to authenticated;
-grant execute on function public.can_view_attendance_session(uuid) to authenticated;
-grant execute on function public.is_own_student_record(uuid) to authenticated;
-grant execute on function public.has_own_attendance_record(uuid) to authenticated;
+grant execute on function public.staff_subject_ids() to authenticated;
+grant execute on function public.own_student_ids() to authenticated;
+grant execute on function public.own_attendance_session_ids() to authenticated;
 grant execute on function public.attendance_face_templates(uuid, text) to authenticated;
 grant execute on function public.save_attendance(uuid, date, integer, jsonb) to authenticated;
 
@@ -782,14 +777,14 @@ create policy "Staff read attendance sessions"
     on public.attendance_sessions
     for select
     to authenticated
-    using ((select public.can_take_attendance(subject_id)));
+    using (subject_id in (select public.staff_subject_ids()));
 
 drop policy if exists "Students read their attendance sessions" on public.attendance_sessions;
 create policy "Students read their attendance sessions"
     on public.attendance_sessions
     for select
     to authenticated
-    using ((select public.has_own_attendance_record(id)));
+    using (id in (select public.own_attendance_session_ids()));
 
 drop policy if exists "Admins delete attendance sessions" on public.attendance_sessions;
 create policy "Admins delete attendance sessions"
@@ -803,14 +798,25 @@ create policy "Staff read attendance records"
     on public.attendance_records
     for select
     to authenticated
-    using ((select public.can_view_attendance_session(session_id)));
+    using (
+        session_id in (
+            select session.id
+            from public.attendance_sessions session
+            where session.subject_id in (select public.staff_subject_ids())
+        )
+    );
 
 drop policy if exists "Students read their attendance records" on public.attendance_records;
 create policy "Students read their attendance records"
     on public.attendance_records
     for select
     to authenticated
-    using ((select public.is_own_student_record(student_id)));
+    using (student_id in (select public.own_student_ids()));
+
+-- Replaced by the functions above. Remove them from databases that still have them.
+drop function if exists public.can_view_attendance_session(uuid);
+drop function if exists public.has_own_attendance_record(uuid);
+drop function if exists public.is_own_student_record(uuid);
 
 drop policy if exists "Admins read attendance changes" on public.attendance_changes;
 create policy "Admins read attendance changes"
@@ -896,6 +902,51 @@ $$;
 
 revoke execute on function public.attendance_voice_templates(uuid, text) from public, anon;
 grant execute on function public.attendance_voice_templates(uuid, text) to authenticated;
+
+-- 11. Attendance totals per student, for reports. The database adds them up because a
+-- school year has too many records to load into a page. Staff get the subjects they may
+-- take attendance for; a student gets only their own totals.
+create or replace function public.attendance_student_totals(
+    start_date date,
+    end_date date,
+    target_class_id uuid default null,
+    target_subject_id uuid default null
+)
+returns table (
+    student_id uuid,
+    present bigint,
+    late bigint,
+    absent bigint,
+    excused bigint
+)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+    select
+        record.student_id,
+        count(*) filter (where record.status = 'Present'),
+        count(*) filter (where record.status = 'Late'),
+        count(*) filter (where record.status = 'Absent'),
+        count(*) filter (where record.status = 'Excused')
+    from public.attendance_sessions session
+    join public.attendance_records record on record.session_id = session.id
+    where session.session_date between start_date and end_date
+      and (target_class_id is null or session.class_id = target_class_id)
+      and (target_subject_id is null or session.subject_id = target_subject_id)
+      and (
+          session.subject_id in (select public.staff_subject_ids())
+          or record.student_id in (select public.own_student_ids())
+      )
+    group by record.student_id
+    order by record.student_id;
+$$;
+
+revoke execute on function public.attendance_student_totals(date, date, uuid, uuid)
+    from public, anon;
+grant execute on function public.attendance_student_totals(date, date, uuid, uuid)
+    to authenticated;
 
 -- First Admin bootstrap: run manually in the trusted Supabase SQL Editor
 -- after that person has registered and verified their email.
