@@ -1,10 +1,54 @@
 # SmartAttend AI
 
-SmartAttend AI is a Streamlit attendance-management workspace for schools and
-colleges. The current development stage connects account and academic-directory
-management to Supabase, lets Admins register student faces and voices, and lets
-teachers take attendance by photo, by voice, or by hand. Reports show trends and low
-attendance.
+Attendance for schools and colleges, by class photo, by voice, or by hand. The AI only
+**suggests** who is present; the teacher always decides.
+
+<!-- After deploying, add: **[Live demo](https://YOUR-APP.streamlit.app)** and **[Video](LINK)** -->
+<!-- Add screenshots of the demo site (invented people only) to docs/screenshots/ and show them here. -->
+
+## Highlights
+
+- **Photo attendance:** finds every face in a class photo and suggests who is present,
+  counting each student once.
+- **Voice roll call:** checks that the student who answers is the one who was called, and
+  spots a classmate answering for them.
+- **Private by design:** photos and audio are never saved. Only encrypted numbers are
+  stored, after consent, and no face or voice data goes to an outside AI service.
+- **Access rules in the database:** Admins, teachers, and students each see only what they
+  should, enforced by PostgreSQL row-level security rather than by hiding pages.
+- **Reliable records:** each session saves completely or not at all, corrections are logged,
+  and two people cannot overwrite each other.
+- **Reports:** trends, class comparison, low attendance, and CSV downloads.
+
+## How it works
+
+```mermaid
+flowchart LR
+    U[Browser: camera and microphone] --> S[Streamlit app]
+    S --> F[Face engine: OpenCV YuNet and SFace]
+    S --> V[Voice engine: Silero and CAM++]
+    F --> R[Suggestions]
+    V --> R
+    R --> T{Teacher checks}
+    T --> D[(Supabase PostgreSQL with row-level security)]
+    S -- encrypted templates --> D
+    D --> P[Records and reports]
+```
+
+**Built with:** Python, Streamlit, Supabase (PostgreSQL and Auth), OpenCV, sherpa-onnx,
+pandas, Altair, and `unittest`.
+
+## Measured results
+
+| What was measured | Result |
+|---|---|
+| Faces recognised, simulated groups of 40 (public LFW dataset) | 99.6%, with no mix-ups |
+| Voices matched, quiet 3-second answer, class of 36 (public LibriSpeech dataset) | 97%, with 0.1% of wrong people accepted |
+| 30 days of sessions among 960,000 simulated records | 17 seconds before tuning the access rules, 0.5 after |
+
+These are public recordings and photos, not a real classroom, where results will be lower.
+Details and limits are in [Face registration](#face-registration) and
+[Voice registration](#voice-registration).
 
 ## Run on Windows
 
@@ -211,6 +255,29 @@ teachers see the subjects they take attendance for, and students see only themse
 - **Low attendance** starts at 75%, which can be changed on the page. Students are listed
   only after 5 sessions, not counting Excused.
 - CSV downloads contain student names. Keep them private.
+
+## Demo site
+
+The public demo uses a **separate** Supabase project filled with invented people.
+
+1. Create a new Supabase project and run `supabase/schema.sql` in its SQL Editor.
+2. Put its URL, publishable key, and secret key in `.streamlit/secrets-demo.toml`, using the
+   same layout as `secrets.toml`.
+3. Fill it with invented data:
+
+   ```powershell
+   .\.venv\Scripts\python.exe -m scripts.seed_demo
+   ```
+
+   The script stops if the keys belong to your real project, or if the project holds
+   anything that is not demo data.
+4. On [Streamlit Community Cloud](https://share.streamlit.io), deploy `app.py` with Python
+   3.13 and paste `.streamlit/secrets-demo-hosted.toml` into **Secrets**. It leaves out the
+   secret key on purpose, so User Management is switched off there.
+
+Visitors get **Try as Teacher** and **Try as Student** buttons. The Admin login stays private
+in `.streamlit/secrets-demo-admin.toml`. Run the script again to add recent days, or with
+`--reset` to undo what visitors changed.
 
 ## Validate
 

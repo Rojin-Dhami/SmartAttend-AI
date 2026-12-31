@@ -94,7 +94,7 @@ database/queries.py         Generic create/list/update/delete for the academic t
 database/attendance.py      Reads attendance and calls save_attendance
 database/face_templates.py  Encrypts, saves, and loads face templates
 database/voice_templates.py The same for voices, using the same key
-scripts/                    create_face_key.py, check_face_accuracy.py
+scripts/                    create_face_key.py, check_face_accuracy.py, seed_demo.py
 models/                     Downloaded AI models (git-ignored)
 supabase/schema.sql         Whole database: tables, indexes, functions, trigger, RLS
 tests/                      One test file per area; test_app.py covers the pages
@@ -272,6 +272,11 @@ Attendance rules agreed with the user, enforced in `save_attendance`:
 - Low attendance is below 75% by default, and only after 5 counted sessions.
 - Attendance tables cannot be written directly. Always use the RPC: it saves everything
   or nothing, logs corrections, and rejects an outdated `version`.
+
+The public demo uses a separate Supabase project. `scripts/seed_demo.py` fills it with
+invented people and must keep refusing the real project and any project with other data.
+Demo login buttons appear only when a `[demo]` section exists in the secrets. Never add
+`[demo]` to the real project, or the service-role key or Admin login to the hosted demo.
 
 ## 9. Coding standards
 
