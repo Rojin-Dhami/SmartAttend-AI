@@ -483,6 +483,361 @@ create policy "Admins manage face templates"
         and registered_by = (select auth.uid())
     );
 
+-- 9. Attendance. One session per subject per day, and one record per student in it.
+-- Classes and subjects with attendance cannot be deleted; deleting a student
+-- deletes their attendance.
+create table if not exists public.attendance_sessions (
+    id uuid primary key default gen_random_uuid(),
+    class_id uuid not null references public.classes (id),
+    subject_id uuid not null references public.subjects (id),
+    session_date date not null,
+    version integer not null default 1,
+    taken_by uuid references public.profiles (id) on delete set null,
+    created_at timestamptz not null default now(),
+    updated_by uuid references public.profiles (id) on delete set null,
+    updated_at timestamptz not null default now(),
+    unique (subject_id, session_date)
+);
+
+create table if not exists public.attendance_records (
+    id uuid primary key default gen_random_uuid(),
+    session_id uuid not null references public.attendance_sessions (id) on delete cascade,
+    student_id uuid not null references public.students (id) on delete cascade,
+    status text not null check (status in ('Present', 'Late', 'Absent', 'Excused')),
+    method text not null check (method in ('Face', 'Manual')),
+    unique (session_id, student_id)
+);
+
+create table if not exists public.attendance_changes (
+    id uuid primary key default gen_random_uuid(),
+    session_id uuid not null references public.attendance_sessions (id) on delete cascade,
+    student_id uuid not null references public.students (id) on delete cascade,
+    old_status text,
+    new_status text not null,
+    changed_by uuid references public.profiles (id) on delete set null,
+    changed_at timestamptz not null default now()
+);
+
+create index if not exists attendance_sessions_class on public.attendance_sessions (class_id);
+create index if not exists attendance_records_student on public.attendance_records (student_id);
+create index if not exists attendance_changes_session on public.attendance_changes (session_id);
+
+-- The school's current date. Change the time zone here if the school is elsewhere.
+create or replace function public.school_today()
+returns date
+language sql
+stable
+set search_path = ''
+as $$
+    select (now() at time zone 'Asia/Kathmandu')::date;
+$$;
+
+-- An active Admin, the subject's teacher, or the class teacher.
+create or replace function public.can_take_attendance(target_subject_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+    select public.is_active_admin() or exists (
+        select 1
+        from public.subjects subject
+        join public.classes class on class.id = subject.class_id
+        join public.teachers teacher
+            on teacher.id in (subject.teacher_id, class.class_teacher_id)
+        join public.profiles profile on profile.id = teacher.profile_id
+        where subject.id = target_subject_id
+          and profile.id = (select auth.uid())
+          and profile.role = 'Teacher'
+          and profile.is_active
+    );
+$$;
+
+create or replace function public.can_view_attendance_session(target_session_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+    select exists (
+        select 1
+        from public.attendance_sessions session
+        where session.id = target_session_id
+          and public.can_take_attendance(session.subject_id)
+    );
+$$;
+
+create or replace function public.is_own_student_record(target_student_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+    select public.is_active_student() and exists (
+        select 1
+        from public.students student
+        where student.id = target_student_id
+          and student.profile_id = (select auth.uid())
+    );
+$$;
+
+create or replace function public.has_own_attendance_record(target_session_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+    select exists (
+        select 1
+        from public.attendance_records record
+        where record.session_id = target_session_id
+          and public.is_own_student_record(record.student_id)
+    );
+$$;
+
+-- Encrypted templates for one subject's class. The app decrypts them to match faces;
+-- without the app's key they are unreadable.
+create or replace function public.attendance_face_templates(
+    target_subject_id uuid,
+    target_model text
+)
+returns table (student_id uuid, encrypted_template text)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+    select face.student_id, face.encrypted_template
+    from public.face_templates face
+    join public.students student on student.id = face.student_id
+    join public.subjects subject on subject.class_id = student.class_id
+    where subject.id = target_subject_id
+      and face.model_name = target_model
+      and public.can_take_attendance(target_subject_id);
+$$;
+
+-- Saves a whole session at once, or nothing. Pass version 0 for a new session.
+-- Error codes: 42501 not allowed, SA409 saved by someone else, SA422 class list changed.
+create or replace function public.save_attendance(
+    target_subject_id uuid,
+    target_date date,
+    expected_version integer,
+    entries jsonb
+)
+returns integer
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    today date := public.school_today();
+    target_class_id uuid;
+    saved public.attendance_sessions;
+    is_new boolean;
+begin
+    if not public.can_take_attendance(target_subject_id) then
+        raise exception 'You cannot take attendance for this subject'
+            using errcode = '42501';
+    end if;
+    if target_date is null or target_date > today then
+        raise exception 'Attendance cannot be saved for a future date'
+            using errcode = '22023';
+    end if;
+    if target_date <> today and not public.is_active_admin() then
+        raise exception 'Only an Admin can change attendance after the day has ended'
+            using errcode = '42501';
+    end if;
+
+    select class_id into target_class_id
+    from public.subjects
+    where id = target_subject_id;
+    if not found then
+        raise exception 'Subject not found' using errcode = 'P0002';
+    end if;
+
+    -- Two people saving the same session wait for each other here.
+    perform pg_catalog.pg_advisory_xact_lock(
+        pg_catalog.hashtextextended(target_subject_id::text || target_date::text, 0)
+    );
+    select * into saved
+    from public.attendance_sessions
+    where subject_id = target_subject_id and session_date = target_date;
+    is_new := not found;
+    if coalesce(saved.version, 0) <> coalesce(expected_version, 0) then
+        raise exception 'This attendance was already saved by someone else'
+            using errcode = 'SA409';
+    end if;
+
+    if pg_catalog.jsonb_typeof(entries) is distinct from 'array'
+       or pg_catalog.jsonb_array_length(entries) = 0
+       or exists (
+           select 1 from pg_catalog.jsonb_to_recordset(entries) as entry(student_id uuid)
+           group by entry.student_id having count(*) > 1
+       ) then
+        raise exception 'Send each student exactly once' using errcode = '22023';
+    end if;
+
+    -- Everyone sent must belong to the class or already be in the session.
+    if exists (
+        select 1 from pg_catalog.jsonb_to_recordset(entries) as entry(student_id uuid)
+        where not exists (
+            select 1 from public.students student
+            where student.id = entry.student_id and student.class_id = target_class_id
+        ) and not exists (
+            select 1 from public.attendance_records record
+            where record.session_id = saved.id and record.student_id = entry.student_id
+        )
+    ) or exists (
+        -- Nobody may be left out: the class for a new session, or those already saved.
+        select expected.student_id
+        from (
+            select student.id as student_id
+            from public.students student
+            where is_new and student.class_id = target_class_id
+            union all
+            select record.student_id
+            from public.attendance_records record
+            where record.session_id = saved.id
+        ) expected
+        where expected.student_id not in (
+            select entry.student_id
+            from pg_catalog.jsonb_to_recordset(entries) as entry(student_id uuid)
+            where entry.student_id is not null
+        )
+    ) then
+        raise exception 'The class list has changed' using errcode = 'SA422';
+    end if;
+
+    if is_new then
+        insert into public.attendance_sessions
+            (class_id, subject_id, session_date, taken_by, updated_by)
+        values
+            (target_class_id, target_subject_id, target_date, auth.uid(), auth.uid())
+        returning * into saved;
+    else
+        update public.attendance_sessions
+        set version = version + 1, updated_by = auth.uid(), updated_at = now()
+        where id = saved.id
+        returning * into saved;
+
+        insert into public.attendance_changes
+            (session_id, student_id, old_status, new_status, changed_by)
+        select saved.id, entry.student_id, record.status, entry.status, auth.uid()
+        from pg_catalog.jsonb_to_recordset(entries) as entry(student_id uuid, status text)
+        left join public.attendance_records record
+            on record.session_id = saved.id and record.student_id = entry.student_id
+        where record.status is distinct from entry.status;
+    end if;
+
+    insert into public.attendance_records as record (session_id, student_id, status, method)
+    select saved.id, entry.student_id, entry.status, entry.method
+    from pg_catalog.jsonb_to_recordset(entries)
+        as entry(student_id uuid, status text, method text)
+    on conflict (session_id, student_id) do update
+    set status = excluded.status, method = excluded.method
+    where record.status <> excluded.status;
+
+    return saved.version;
+end;
+$$;
+
+revoke execute on function public.school_today() from public, anon;
+revoke execute on function public.can_take_attendance(uuid) from public, anon;
+revoke execute on function public.can_view_attendance_session(uuid) from public, anon;
+revoke execute on function public.is_own_student_record(uuid) from public, anon;
+revoke execute on function public.has_own_attendance_record(uuid) from public, anon;
+revoke execute on function public.attendance_face_templates(uuid, text) from public, anon;
+revoke execute on function public.save_attendance(uuid, date, integer, jsonb) from public, anon;
+grant execute on function public.school_today() to authenticated;
+grant execute on function public.can_take_attendance(uuid) to authenticated;
+grant execute on function public.can_view_attendance_session(uuid) to authenticated;
+grant execute on function public.is_own_student_record(uuid) to authenticated;
+grant execute on function public.has_own_attendance_record(uuid) to authenticated;
+grant execute on function public.attendance_face_templates(uuid, text) to authenticated;
+grant execute on function public.save_attendance(uuid, date, integer, jsonb) to authenticated;
+
+-- Nobody writes these tables directly; save_attendance does. Admins may delete a session.
+alter table public.attendance_sessions enable row level security;
+alter table public.attendance_records enable row level security;
+alter table public.attendance_changes enable row level security;
+revoke all on table public.attendance_sessions, public.attendance_records,
+    public.attendance_changes from public, anon, authenticated;
+grant select on table public.attendance_sessions, public.attendance_records,
+    public.attendance_changes to authenticated;
+grant delete on table public.attendance_sessions to authenticated;
+
+drop policy if exists "Staff read attendance sessions" on public.attendance_sessions;
+create policy "Staff read attendance sessions"
+    on public.attendance_sessions
+    for select
+    to authenticated
+    using ((select public.can_take_attendance(subject_id)));
+
+drop policy if exists "Students read their attendance sessions" on public.attendance_sessions;
+create policy "Students read their attendance sessions"
+    on public.attendance_sessions
+    for select
+    to authenticated
+    using ((select public.has_own_attendance_record(id)));
+
+drop policy if exists "Admins delete attendance sessions" on public.attendance_sessions;
+create policy "Admins delete attendance sessions"
+    on public.attendance_sessions
+    for delete
+    to authenticated
+    using ((select public.is_active_admin()));
+
+drop policy if exists "Staff read attendance records" on public.attendance_records;
+create policy "Staff read attendance records"
+    on public.attendance_records
+    for select
+    to authenticated
+    using ((select public.can_view_attendance_session(session_id)));
+
+drop policy if exists "Students read their attendance records" on public.attendance_records;
+create policy "Students read their attendance records"
+    on public.attendance_records
+    for select
+    to authenticated
+    using ((select public.is_own_student_record(student_id)));
+
+drop policy if exists "Admins read attendance changes" on public.attendance_changes;
+create policy "Admins read attendance changes"
+    on public.attendance_changes
+    for select
+    to authenticated
+    using ((select public.is_active_admin()));
+
+-- These views follow the RLS rules of the person reading them (security_invoker).
+create or replace view public.attendance_summary
+with (security_invoker = true) as
+select
+    session.id, session.class_id, session.subject_id, session.session_date,
+    session.version, session.taken_by, session.updated_by, session.updated_at,
+    count(*) filter (where record.status = 'Present') as present,
+    count(*) filter (where record.status = 'Late') as late,
+    count(*) filter (where record.status = 'Absent') as absent,
+    count(*) filter (where record.status = 'Excused') as excused
+from public.attendance_sessions session
+left join public.attendance_records record on record.session_id = session.id
+group by session.id;
+
+create or replace view public.attendance_details
+with (security_invoker = true) as
+select
+    record.id, record.session_id, record.student_id, record.status, record.method,
+    session.class_id, session.subject_id, session.session_date
+from public.attendance_records record
+join public.attendance_sessions session on session.id = record.session_id;
+
+revoke all on table public.attendance_summary, public.attendance_details
+    from public, anon, authenticated;
+grant select on table public.attendance_summary, public.attendance_details to authenticated;
+
 -- First Admin bootstrap: run manually in the trusted Supabase SQL Editor
 -- after that person has registered and verified their email.
 -- update public.profiles
@@ -493,6 +848,3 @@ create policy "Admins manage face templates"
 -- );
 --
 -- This trusted SQL Editor update is intentionally separate from public signup.
---
--- Future attendance records can reference students.id, classes.id, and subjects.id.
--- Attendance recording is intentionally not included.
