@@ -294,6 +294,7 @@ There is no build step. "missing ScriptRunContext" warnings in tests are harmles
 - `MATCH_THRESHOLD`, `MATCH_MARGIN`, and averaging over 3 photos were chosen by
   measurement (see `README.md`). Do not change them without measuring again with
   `scripts/check_face_accuracy.py`. If you change the model, change `MODEL_NAME` too.
+  `MIN_NOSE_POSITION` (head turn) was measured the same way.
 - Add focused tests for new behaviour in the existing files.
 - Live tests need the user's permission. Label test data clearly and remove it.
 - **Checked against live Supabase on 2026-12-30:** the schema, unique indexes, RLS for

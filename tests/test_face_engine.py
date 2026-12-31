@@ -70,6 +70,11 @@ class PhotoCheckTests(unittest.TestCase):
         self.assertEqual(embedding.shape, (face_engine.EMBEDDING_SIZE,))
         self.assertAlmostEqual(float(np.linalg.norm(embedding)), 1.0, places=5)
 
+    def test_slightly_turned_faces_are_accepted(self):
+        for nose_x in (112, 188):
+            with self.subTest(nose_x=nose_x):
+                self.embed(np.array([face_row(nose_x=nose_x)]))
+
     def test_unsuitable_photos_are_rejected_with_a_reason(self):
         one = np.array([face_row()])
         smooth = np.full((112, 112, 3), 128, np.uint8)
@@ -79,8 +84,8 @@ class PhotoCheckTests(unittest.TestCase):
             ("No face", None, None, None),
             ("More than one face", np.array([face_row(), face_row()]), None, None),
             ("too small", np.array([face_row(width=40)]), None, None),
-            ("turned too far", np.array([face_row(nose_x=105)]), None, None),
-            ("turned too far", np.array([face_row(nose_x=195)]), None, None),
+            ("turned too far", np.array([face_row(nose_x=98)]), None, None),
+            ("turned too far", np.array([face_row(nose_x=202)]), None, None),
             ("too dark", one, textured(0, 30), None),
             ("too bright", one, textured(230, 255), None),
             ("blurry", one, smooth, None),

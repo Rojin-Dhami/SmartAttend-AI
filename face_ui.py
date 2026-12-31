@@ -43,8 +43,8 @@ from ui import heading
 
 PHOTO_PROMPTS = [
     "Look straight at the camera",
-    "Turn your head slightly to the left",
-    "Turn your head slightly to the right",
+    "Turn your head a little to the left, with both eyes still visible",
+    "Turn your head a little to the right, with both eyes still visible",
 ]
 
 

@@ -33,7 +33,9 @@ MIN_FACE_WIDTH = 80
 MIN_BRIGHTNESS = 40
 MAX_BRIGHTNESS = 220
 MIN_SHARPNESS = 40
-MIN_NOSE_POSITION = 0.2
+# Nose position between the eyes: 0.5 is straight, 0 or 1 is level with an eye.
+# Measured on LFW: matching stays reliable up to about this much head turn.
+MIN_NOSE_POSITION = 0.05
 
 # Chosen by measuring this code on the public LFW dataset (see README.md).
 # A higher match threshold means fewer wrong matches but more missed ones.
@@ -107,7 +109,7 @@ def _check_face(face: np.ndarray, aligned: np.ndarray) -> None:
     eye_line = left_eye - right_eye
     nose_position = float(np.dot(nose - right_eye, eye_line) / max(np.dot(eye_line, eye_line), 1.0))
     if not MIN_NOSE_POSITION <= nose_position <= 1 - MIN_NOSE_POSITION:
-        raise PhotoError("The face is turned too far. Look towards the camera.")
+        raise PhotoError("The face is turned too far. Turn back a little until both eyes are clearly visible.")
 
     gray = cv2.cvtColor(aligned, cv2.COLOR_BGR2GRAY)
     if gray.mean() < MIN_BRIGHTNESS:
