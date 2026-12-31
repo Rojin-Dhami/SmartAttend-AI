@@ -37,9 +37,10 @@ face-based attendance with voice-assisted attendance as an alternative.
 | User Management: change roles, disable/re-enable accounts | Implemented |
 | Face Registration (Admin): consent, 3 photos, encrypted template, match test for one person or a group | Implemented |
 | Settings page | Session only; nothing is saved to the database |
-| Face Attendance (teachers and Admins): photo suggestions, manual check, save | Implemented |
+| Voice Registration (Admin): consent, 3 recordings, encrypted template, match test | Implemented |
+| Face and Voice Attendance (teachers and Admins): suggestions, manual check, save | Implemented |
 | Attendance Records: by session or student, corrections log, Admin delete | Implemented |
-| Voice Attendance, Reports & Analytics | Placeholder pages |
+| Reports & Analytics | Placeholder page |
 | Login that survives a browser refresh | Deliberately deferred |
 
 ## 2. Technology stack
@@ -51,7 +52,8 @@ face-based attendance with voice-assisted attendance as an alternative.
 | Tables | pandas | `>=2.2,<4` |
 | Database and auth client | `supabase` (synchronous client) | `>=2.34,<3` |
 | Face detection and embeddings | OpenCV (YuNet and SFace models, run locally) | `>=5.1,<6` |
-| Face template encryption | `cryptography` (Fernet) | `>=46,<52` |
+| Voice embeddings and speech detection | `sherpa-onnx` (CAM++ and Silero models, run locally) | `>=2.0.4,<3` |
+| Face and voice template encryption | `cryptography` (Fernet) | `>=46,<52` |
 | Charts | Altair; declared but **not currently imported** | `>=5.5,<7` |
 | Database and accounts | Supabase PostgreSQL and Supabase Auth | n/a |
 | Tests | `unittest` and Streamlit `AppTest` | standard library / Streamlit |
@@ -76,17 +78,21 @@ auth.py                     Session restore, AuthenticatedUser, profiles, roles,
 auth_ui.py                  Sign in, register, verify email, reset password
 management_ui.py            Dashboard, Students, Teachers, Classes & Subjects, My Profile
 admin_ui.py                 User Management (Admin only)
-attendance_ui.py            Face Attendance page
+attendance_ui.py            Face and Voice Attendance pages, which share one unsaved list
 records_ui.py               Attendance Records page
 face_ui.py                  Face Registration page (Admin only)
+voice_ui.py                 Voice Registration page (Admin only)
+voice_engine.py             Recording checks, embeddings, and matching; no Streamlit or database code
+model_files.py              Downloads AI models and verifies them
 face_engine.py              Photo checks, embeddings, and matching; no Streamlit or database code
 ui.py                       Shared UI helpers, CSS, placeholder pages, Settings
 database/supabase_client.py Creates the user client and the server-only admin client
 database/queries.py         Generic create/list/update/delete for the academic tables
 database/attendance.py      Reads attendance and calls save_attendance
 database/face_templates.py  Encrypts, saves, and loads face templates
+database/voice_templates.py The same for voices, using the same key
 scripts/                    create_face_key.py, check_face_accuracy.py
-models/                     Downloaded face models (git-ignored)
+models/                     Downloaded AI models (git-ignored)
 supabase/schema.sql         Whole database: tables, indexes, functions, trigger, RLS
 tests/                      One test file per area; test_app.py covers the pages
 assets/smartattend-logo.svg Logo used by app.py and auth_ui.py
@@ -129,7 +135,8 @@ plus SQL functions and policies in Supabase.
   update `RECORD_COLUMNS`, `RECORD_ORDER`, and `RECORD_FILTERS`.
 - Pass the `client` in as an argument. Do not store it globally or in
   `st.cache_resource`: it carries one user's login, and sharing it could leak
-  access between users. Only `load_engine` in `face_ui.py` is cached; it holds no user data.
+  access between users. Only `load_engine` in `face_ui.py` and `load_voice_engine` in
+  `voice_ui.py` are cached; they hold no user data.
 - Enforce permissions in RLS or SQL functions. Hiding a page is not security.
 
 ## 6. Database rules
@@ -145,6 +152,7 @@ SQL Editor. Agents must not assume a local edit has reached the live database.
 | `students` | Student directory | `profile_id` -> `profiles`, optional and unique; `class_id` -> `classes`, optional |
 | `subjects` | Subject taught to one class | `class_id` -> `classes`, required; `teacher_id` -> `teachers`, optional |
 | `face_templates` | One encrypted face template per student, with consent details | `student_id` -> `students`, unique, cascade delete; `registered_by` -> `profiles` |
+| `voice_templates` | One encrypted voice template per student | Same as `face_templates` |
 | `attendance_sessions` | One per subject per day, with a `version` | `class_id`, `subject_id` (these block deletion); `taken_by`, `updated_by` -> `profiles` |
 | `attendance_records` | One status per student in a session | `session_id`, `student_id`, cascade delete |
 | `attendance_changes` | Log of corrections | `session_id`, `student_id`, cascade delete; `changed_by` -> `profiles` |
@@ -186,7 +194,7 @@ The app exposes no API of its own. It uses these through the `supabase` client:
 | Enabling/disabling a profile | RPC `admin_set_profile_active(target_user_id, new_is_active)` |
 | Saving attendance | RPC `save_attendance(target_subject_id, target_date, expected_version, entries)` |
 | Today's date for the school | RPC `school_today()` |
-| Encrypted faces for one subject's class | RPC `attendance_face_templates(target_subject_id, target_model)` |
+| Encrypted faces or voices for one subject's class | RPC `attendance_face_templates` or `attendance_voice_templates(target_subject_id, target_model)` |
 | Login, sign-up, codes, sign-out | `client.auth.*` |
 | Listing accounts, ban/unban | `admin_client.auth.admin.*` |
 
@@ -242,13 +250,15 @@ Face data is sensitive biometric data. These rules were agreed with the user:
   them in memory and shows names. Never show or store decrypted embeddings.
 - There is no liveness check, so a printed photo can fool matching.
 
-Agree the same points with the user before building voice features.
+Voices follow the same rules, agreed with the user: Admin only, **separate** consent, audio
+never saved, encrypted with the same key. There is no check of what was said, and a
+recording can fool it.
 
 Attendance rules agreed with the user, enforced in `save_attendance`:
 
 - The subject's teacher, the class teacher, or an Admin can take attendance.
 - Teachers save only today's date; Admins can also save past dates.
-- Face matches are **suggestions**. Never mark anyone absent automatically, and never save
+- Face and voice matches are **suggestions**. Never mark anyone absent automatically, and never save
   until every student has a status the teacher has seen.
 - Attendance tables cannot be written directly. Always use the RPC: it saves everything
   or nothing, logs corrections, and rejects an outdated `version`.
@@ -278,6 +288,7 @@ Attendance rules agreed with the user, enforced in `save_attendance`:
   Table and RPC calls raise `httpx` errors.
 - Email codes can be 6 to 10 digits (`CODE_PATTERN` in `auth_ui.py`); this project's
   Supabase sends 8.
+- Voice code raises `RecordingError`, used like `PhotoError`.
 - Face code raises `PhotoError` (show the message and let the user retry), `ModelError`,
   and `FaceKeyError`.
 - `save_attendance` raises `SA409` (saved by someone else) and `SA422` (class list changed);
@@ -322,6 +333,8 @@ There is no build step. "missing ScriptRunContext" warnings in tests are harmles
 - Registration uses `embed_single_face` (one strict photo). Group photos use
   `read_group_photo` and `match_group`, which matches each student to only one face.
   Reuse these for face attendance.
+- `VOICE_THRESHOLD` and `MIN_SPEECH_TO_NOISE_DB` were chosen by measurement too. Do not add
+  noise filtering before matching: it was measured and made results worse.
 - `MATCH_THRESHOLD`, `MATCH_MARGIN`, and averaging over 3 photos were chosen by
   measurement (see `README.md`). Do not change them without measuring again with
   `scripts/check_face_accuracy.py`. If you change the model, change `MODEL_NAME` too.
@@ -337,6 +350,9 @@ There is no build step. "missing ScriptRunContext" warnings in tests are harmles
 - The attendance tables, RLS, and functions passed 49 checks on a temporary PostgreSQL 18
   server on 2026-12-31. The main rules and both attendance pages were also checked on live
   Supabase that day as Admin, Teacher, and Student, with made-up face data and no camera.
+- `voice_templates`, its RLS and function, and upgrading an older database passed 18 checks
+  on the temporary server. The roll call page was tested with the real engine and public
+  voice recordings. **Not checked:** live Supabase and a real microphone.
 
 | Symptom | Likely cause |
 |---|---|
@@ -365,7 +381,7 @@ Fix these only when asked or when your task touches them. Remove each entry once
 Constraints:
 
 - A browser refresh signs the user out. Do not work around this insecurely.
-- Voice attendance and reports need design decisions before any code.
+- Reports need design decisions before any code.
 - A subject can have only one attendance session per day.
 - `school_today()` in `schema.sql` and `SCHOOL_TIME_ZONE` in `records_ui.py` must match.
 

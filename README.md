@@ -2,8 +2,8 @@
 
 SmartAttend AI is a Streamlit attendance-management workspace for schools and
 colleges. The current development stage connects account and academic-directory
-management to Supabase, lets Admins register student faces, and lets teachers take
-attendance from class photos. Voice attendance and reports are not implemented yet.
+management to Supabase, lets Admins register student faces and voices, and lets
+teachers take attendance by photo, by voice, or by hand. Reports are not implemented yet.
 
 ## Run on Windows
 
@@ -21,7 +21,7 @@ Open the local URL printed by Streamlit.
    anon) key.
 2. In the Supabase SQL Editor, run [`supabase/schema.sql`](supabase/schema.sql).
    It keeps the existing Auth profile and role setup and adds teachers, classes,
-   students, subjects, face templates, attendance, foreign keys, and row-level security
+   students, subjects, face and voice templates, attendance, foreign keys, and row-level security
    (RLS). It does not create a Sections table. Re-running the SQL is intended
    to be safe and does not delete existing data.
 3. Configure the app using either environment variables:
@@ -49,7 +49,7 @@ Open the local URL printed by Streamlit.
    **User Management**. Users register themselves as Students. The Admin then
    adds their academic record and optionally links that record to the account.
 
-8. For **Face Registration**, create the encryption key once, then restart the app:
+8. For **Face Registration** and **Voice Registration**, create the encryption key once, then restart the app:
 
    ```powershell
    .\.venv\Scripts\python.exe scripts\create_face_key.py
@@ -57,7 +57,7 @@ Open the local URL printed by Streamlit.
 
    It adds `[face] encryption_key` to `.streamlit/secrets.toml` without displaying it.
    `FACE_ENCRYPTION_KEY` in the environment also works. Keep a private backup: if the
-   key is lost, every student must register again.
+   key is lost, every student must register their face and voice again.
 
 The app reads role and account status from `profiles`; signup metadata cannot set
 privileged roles. Authenticated users cannot edit profiles directly. The SQL
@@ -80,6 +80,7 @@ or demoting the last active Admin.
   and when. Photos are never stored. Only Admins can read or change this table, and
   deleting a student deletes their template.
 
+- **voice_templates**: the same for voices, with separate consent. Audio is never stored.
 - **attendance_sessions**, **attendance_records**, **attendance_changes**: one session per
   subject per day, one status per student in it, and a log of later corrections.
 
@@ -104,9 +105,10 @@ existing authentication flow and **User Management** page.
   and Admin account-role/access controls.
 - Admin face registration: consent, 3 checked photos, encrypted storage, a match test,
   and deletion.
-- Face attendance for teachers and Admins, with a teacher check before saving.
+- Admin voice registration, with the same rules as faces.
+- Face and voice attendance for teachers and Admins, with a teacher check before saving.
 - Attendance records by session or student, with a log of corrections for Admins.
-- Voice attendance and reports are placeholders.
+- Reports are a placeholder.
 - Settings and login tokens remain session-only; durable login is deferred until
   a secure persistent session mechanism is added.
 
@@ -143,6 +145,32 @@ faces under 30 pixels are not checked. For a large class, take several closer ph
 Known limits: a printed photo or a phone screen can fool the system, and browsers only
 allow the camera on `localhost` or over HTTPS.
 
+## Voice registration
+
+An Admin records consent, then 3 sentences of about 4 seconds, in any language. The app
+keeps only the parts with speech, turns each into 192 numbers, encrypts them, and saves
+them. Everything runs on the computer running the app. The first use downloads two models
+(about 29 MB): CAM++ for voices (Apache 2.0) and Silero for finding speech (MIT).
+
+An answer matches when its similarity to the student's 3 recordings is at least 0.42 and
+no classmate is closer. This was measured on the public LibriSpeech dataset, with 36
+speakers as a class and 35 strangers:
+
+| 3-second answer | Matched | Asked to retry | Someone else accepted |
+|---|---|---|---|
+| Quiet room | 97% | 0% | 0.10% |
+| Fan noise | 95% | 1% | 0.06% |
+| Some chatter (10 dB) | 94% | 1% | 0.03% |
+| Loud chatter (5 dB) | 88% | 2% | 0.05% |
+| Chatter as loud as the answer | 53% | 13% | 0.07% |
+
+LibriSpeech is adults reading clearly in English, so expect lower results in a classroom.
+Filtering noise before matching was also tested. It made matching worse every time, so the
+app cuts out silence and rejects very noisy recordings instead.
+
+Known limits: it checks who is speaking, not what they say, and a recording of the student
+can fool it. Browsers only allow the microphone on `localhost` or over HTTPS.
+
 ## Taking attendance
 
 1. Open **Face Attendance** and choose the class and subject.
@@ -152,7 +180,12 @@ allow the camera on `localhost` or over HTTPS.
    automatically, and nothing is saved until every student has a status.
 4. Click **Save attendance**.
 
-It also works by hand, without photos. The database enforces these rules:
+**Voice Attendance** calls the students who have no status yet, one at a time. The student
+answers with a full sentence, such as "Present, my name is Sita". A match suggests Present;
+otherwise try again, choose a status, or skip. Both pages share one unsaved list, so it is
+quickest to take photos first and use voice only for students the photos missed.
+
+It also works by hand, without photos or voice. The database enforces these rules:
 
 - A teacher can take attendance for subjects they teach and for a class they lead.
 - Teachers can save or correct only today's attendance. Admins can also use past dates.
