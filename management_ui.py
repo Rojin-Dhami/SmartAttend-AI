@@ -25,7 +25,7 @@ def _error_text(error: APIError, action: str) -> str:
     if code == "23505":
         return "That identifier, email, class name, or class/subject combination is already in use."
     if code == "23503":
-        return "This record is still referenced by another record. Update or remove its assignments first."
+        return "This record is still in use, for example by saved attendance. Remove what uses it first."
     if code == "42501":
         return "Supabase denied this action. Confirm that your account has the right role and RLS policies are installed."
     return f"Supabase could not {action}. Check the database schema and input values (error code: {code or 'unknown'})."
@@ -359,7 +359,8 @@ def students_page(client: Client, current_user: AuthenticatedUser) -> None:
     with st.expander("Delete student record"):
         with st.form("delete_student_record"):
             confirm = st.checkbox(
-                f"Delete {selected['full_name']}'s student record permanently."
+                f"Delete {selected['full_name']}'s student record permanently, "
+                "including their attendance and face data."
             )
             submitted = st.form_submit_button("Delete student")
         if submitted:
@@ -705,7 +706,8 @@ def _render_classes(
     with st.expander("Delete class"):
         with st.form("delete_class_record"):
             confirm = st.checkbox(
-                f"Delete {selected['class_name']}. Its subjects will be removed and students unassigned."
+                f"Delete {selected['class_name']}. Its subjects will be removed and students unassigned. "
+                "A class with saved attendance cannot be deleted."
             )
             submitted = st.form_submit_button("Delete class")
         if submitted:
@@ -875,7 +877,7 @@ def dashboard(client: Client, current_user: AuthenticatedUser) -> None:
                 ]
             },
         )
-        st.caption("Attendance is not recorded yet, so attendance statistics are not shown.")
+        st.caption("Open Attendance Records to see saved attendance.")
         return
 
     if current_user.role == "Teacher":
@@ -904,7 +906,7 @@ def dashboard(client: Client, current_user: AuthenticatedUser) -> None:
     ])
     if not own_student:
         st.info("Your account is not linked to a student record yet. Ask an Admin to link it.")
-    st.caption("Attendance percentages will appear after attendance recording is implemented.")
+    st.caption("Open Attendance Records to see your attendance percentage.")
 
 
 def profile_page(client: Client, current_user: AuthenticatedUser) -> None:

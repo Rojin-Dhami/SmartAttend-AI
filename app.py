@@ -108,7 +108,7 @@ def main():
     else:
         PAGE_RENDERERS[page]()
     st.divider()
-    st.caption("SmartAttend AI · Supabase account · No live attendance is recorded")
+    st.caption("SmartAttend AI · Supabase account")
 
 
 if __name__ == "__main__":

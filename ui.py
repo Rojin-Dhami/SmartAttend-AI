@@ -85,7 +85,7 @@ def voice_page():
 
 
 def reports_page():
-    heading("Reports & Analytics", "Attendance analytics will be available after attendance recording is implemented.")
+    heading("Reports & Analytics", "Attendance trends and summaries are planned for a later stage.")
     st.info("Reports are intentionally empty; no sample figures are presented as institutional data.")
 
 
