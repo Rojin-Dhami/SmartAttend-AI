@@ -1,7 +1,7 @@
 # AGENTS.md: SmartAttend AI
 
 Instructions for AI coding agents working in this repository.
-Based on the code as of **2026-12-31**. If this file and the code disagree, trust
+Based on the code as of **2027-01-01**. If this file and the code disagree, trust
 the code and correct this file (see [Keeping this file current](#16-keeping-this-file-current)).
 
 ## Mandatory rules
@@ -352,7 +352,8 @@ There is no build step. "missing ScriptRunContext" warnings in tests are harmles
   Supabase that day as Admin, Teacher, and Student, with made-up face data and no camera.
 - `voice_templates`, its RLS and function, and upgrading an older database passed 18 checks
   on the temporary server. The roll call page was tested with the real engine and public
-  voice recordings. **Not checked:** live Supabase and a real microphone.
+  voice recordings. On 2027-01-01, registration, roll call, and access rules were checked on
+  live Supabase with made-up voice data. **Not checked:** a real microphone.
 
 | Symptom | Likely cause |
 |---|---|
