@@ -58,11 +58,6 @@ def valid_email(value):
     return re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", value.strip()) is not None
 
 
-def reports_page():
-    heading("Reports & Analytics", "Attendance trends and summaries are planned for a later stage.")
-    st.info("Reports are intentionally empty; no sample figures are presented as institutional data.")
-
-
 def settings_page():
     heading("Settings", "Customize this browser session and review the prototype's current scope.")
     preferences = st.session_state.get("preferences", {})
@@ -99,13 +94,11 @@ def settings_page():
         {"Feature": "Academic records", "Status": "Supabase-backed"},
         {"Feature": "Face and voice registration", "Status": "Available to Admins"},
         {"Feature": "Face and voice attendance", "Status": "Available to teachers and Admins"},
-        {"Feature": "Attendance history", "Status": "Available"},
-        {"Feature": "Reports and analytics", "Status": "Planned"},
+        {"Feature": "Attendance history and reports", "Status": "Available"},
     ]))
     st.caption("Page access is enforced by the app and Supabase row-level security.")
 
 
 PAGE_RENDERERS = {
-    "Reports & Analytics": reports_page,
     "Settings": settings_page,
 }

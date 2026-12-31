@@ -286,14 +286,23 @@ class FakeQuery:
 
 class FakeRPC:
     def __init__(self, client, name, params):
+        self.window = slice(None)
         self.client = client
         self.name = name
         self.params = params
 
+    def order(self, _field):
+        return self
+
+    def range(self, start, end):
+        self.window = slice(start, end + 1)
+        return self
+
     def execute(self):
         self.client.rpc_calls.append((self.name, self.params))
         if hasattr(self.client, self.name):
-            return SimpleNamespace(data=getattr(self.client, self.name)(**self.params))
+            data = getattr(self.client, self.name)(**self.params)
+            return SimpleNamespace(data=data[self.window] if isinstance(data, list) else data)
         target = next(
             profile for profile in self.client.profiles
             if profile["id"] == self.params["target_user_id"]
@@ -430,6 +439,20 @@ class FakeClient:
             elif old["status"] != entry["status"]:
                 old.update(entry)
         return session["version"]
+
+    def attendance_student_totals(self, start_date, end_date, target_class_id, target_subject_id):
+        totals = {}
+        for row in self.visible_attendance("attendance_details"):
+            if (
+                start_date <= row["session_date"] <= end_date
+                and target_class_id in (None, row["class_id"])
+                and target_subject_id in (None, row["subject_id"])
+            ):
+                total = totals.setdefault(row["student_id"], {
+                    "student_id": row["student_id"], "present": 0, "late": 0, "absent": 0, "excused": 0,
+                })
+                total[row["status"].lower()] += 1
+        return [totals[key] for key in sorted(totals)]
 
     def visible_attendance(self, name):
         sessions = {row["id"]: row for row in self.tables["attendance_sessions"]}
@@ -615,8 +638,8 @@ class PrototypeTests(unittest.TestCase):
             for page in options:
                 with self.subTest(role=role, page=page):
                     self.navigate(page)
-                    if page in ("Attendance Records", "Reports & Analytics"):
-                        self.assertTrue(self.app.info)
+                    if page in ("Attendance Records", "Reports & Analytics", "Dashboard"):
+                        self.assertTrue(any("No attendance" in item.value for item in self.app.info))
 
     def test_teacher_data_is_limited_to_assigned_classes(self):
         self.select_role("Teacher")
@@ -1049,6 +1072,80 @@ class PrototypeTests(unittest.TestCase):
         next(b for b in self.app.button if b.label == "Delete attendance").click().run()
         self.assertEqual(self.fake.tables["attendance_sessions"], [])
         self.assertIn("Deleted", self.app.success[0].value)
+
+    def record_two_weeks(self):
+        """Six sessions: Aanya attends 5 of 6, Bina 2 of 6, and Chetan is excused once."""
+        self.add_classmates()
+        for number in range(6):
+            self.record(
+                f"2026-01-2{number}", s001="Absent" if number == 0 else "Present",
+                s003="Late" if number < 2 else "Absent", s004="Excused" if number == 0 else "Present",
+            )
+        self.record("2026-01-20", subject="subject-002", s002="Absent")
+
+    def test_report_shows_low_attendance_and_filters(self):
+        self.record_two_weeks()
+        self.select_role("Admin")
+        self.navigate("Reports & Analytics")
+        values = {item.label: item.value for item in self.app.metric}
+        # 12 attended of 18 counted; the Excused record is left out.
+        self.assertEqual((values["Attendance"], values["Sessions"], values["Excused"]), ("66.7%", "7", "1"))
+        comparison = self.app.dataframe[0].value
+        self.assertEqual(list(comparison["Class"]), ["11-A", "10-A"])
+        low = self.app.dataframe[1].value
+        self.assertEqual((list(low["Student"]), list(low["Attendance %"])), (["Bina Rai"], [33.3]))
+        self.app.number_input(key="reports_limit").set_value(90).run()
+        self.assertEqual(list(self.app.dataframe[1].value["Student"]), ["Bina Rai", "Aanya Shah"])
+
+        self.app.selectbox(key="reports_class").set_value("class-11a").run()
+        self.assertEqual({item.label: item.value for item in self.app.metric}["Attendance"], "0.0%")
+        # One absence is not enough to be listed.
+        self.assertIn("No student is below", self.app.success[0].value)
+        self.app.date_input(key="reports_from").set_value(date(2026, 1, 25)).run()
+        self.assertIn("No attendance", self.app.info[0].value)
+
+    def test_teacher_and_student_reports_are_limited_to_their_own(self):
+        self.record_two_weeks()
+        self.fake.tables["subjects"][1]["teacher_id"] = None
+        self.select_role("Teacher")
+        self.navigate("Reports & Analytics")
+        self.assertEqual(set(self.app.dataframe[0].value["Class"]), {"10-A"})
+
+        self.select_role("Student")
+        self.navigate("Reports & Analytics")
+        values = {item.label: item.value for item in self.app.metric}
+        self.assertEqual((values["Attendance"], values["Sessions"], values["Absent"]), ("83.3%", "6", "1"))
+        self.assertEqual(len(self.app.dataframe), 1)
+        self.assertFalse(self.app.warning)
+        for row in self.fake.tables["attendance_records"][:12]:
+            if row["student_id"] == "student-001":
+                row["status"] = "Absent"
+        self.app.run()
+        self.assertIn("below 75%", self.app.warning[0].value)
+
+    def test_dashboard_shows_todays_attendance(self):
+        self.add_classmates()
+        self.record(self.fake.TODAY, s001="Present", s003="Absent", s004="Excused")
+        self.record("2026-01-31", s001="Present", s003="Present", s004="Present")
+        self.select_role("Teacher")
+        self.navigate("Dashboard")
+        values = {item.label: item.value for item in self.app.metric}
+        self.assertEqual(
+            (values["Sessions today"], values["Attendance today"], values["Absent today"]),
+            ("1", "50.0%", "1"),
+        )
+        self.assertEqual(list(self.app.dataframe[-1].value["Date"]), [self.fake.TODAY, "2026-01-31"])
+        self.select_role("Student")
+        self.navigate("Dashboard")
+        self.assertEqual({item.label: item.value for item in self.app.metric}["Attendance"], "100.0%")
+
+    def test_records_with_only_excused_sessions_show_no_percentage(self):
+        self.record("2026-01-20", s001="Excused")
+        self.select_role("Student")
+        self.navigate("Attendance Records")
+        self.assertEqual(self.app.metric[0].value, "No data")
+        self.navigate("Reports & Analytics")
+        self.assertTrue(any("excused" in item.value for item in self.app.info))
 
     def test_settings_persist_when_navigating(self):
         self.navigate("Settings")

@@ -18,6 +18,7 @@ from management_ui import (
     teachers_page,
 )
 from records_ui import records_page
+from reports_ui import attendance_overview, reports_page
 from ui import PAGE_RENDERERS, apply_style
 from voice_ui import voice_registration_page
 
@@ -90,6 +91,7 @@ def main():
     )
     if page == "Dashboard":
         dashboard(client, user)
+        attendance_overview(client, user)
     elif page == "Students":
         students_page(client, user)
     elif page == "Teachers":
@@ -106,6 +108,8 @@ def main():
         voice_attendance_page(client, user)
     elif page == "Attendance Records":
         records_page(client, user)
+    elif page == "Reports & Analytics":
+        reports_page(client, user)
     elif page == "My Profile":
         profile_page(client, user)
     elif page == "User Management":

@@ -877,7 +877,6 @@ def dashboard(client: Client, current_user: AuthenticatedUser) -> None:
                 ]
             },
         )
-        st.caption("Open Attendance Records to see saved attendance.")
         return
 
     if current_user.role == "Teacher":
@@ -906,7 +905,6 @@ def dashboard(client: Client, current_user: AuthenticatedUser) -> None:
     ])
     if not own_student:
         st.info("Your account is not linked to a student record yet. Ask an Admin to link it.")
-    st.caption("Open Attendance Records to see your attendance percentage.")
 
 
 def profile_page(client: Client, current_user: AuthenticatedUser) -> None:
