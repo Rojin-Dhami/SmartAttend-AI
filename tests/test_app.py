@@ -154,6 +154,10 @@ class FakeQuery:
         self.window = slice(start, end + 1)
         return self
 
+    def limit(self, count):
+        self.window = slice(count)
+        return self
+
     def maybe_single(self):
         self.single = True
         return self
@@ -255,7 +259,9 @@ class FakeQuery:
             for field, descending in reversed(self.orders):
                 visible.sort(key=lambda row: row.get(field) or "", reverse=descending)
             result = [dict(row) for row in visible[self.window]]
-            return SimpleNamespace(data=(result[0] if result and self.single else result or None))
+            if self.single:
+                return SimpleNamespace(data=result[0] if result else None)
+            return SimpleNamespace(data=result)
 
         if self.client.role != "Admin":
             raise AssertionError("Only Admins may mutate academic records in the test client.")
@@ -1266,6 +1272,22 @@ class PrototypeTests(unittest.TestCase):
         ):
             self.navigate("User Management")
         self.assertIn("Could not load accounts", self.app.error[0].value)
+
+    def test_demo_logins_appear_only_on_the_demo_site(self):
+        del self.app.session_state["supabase_tokens"]
+        self.app.run()
+        self.assertFalse([b for b in self.app.button if b.label.startswith("Try as")])
+        demo = {
+            "teacher_email": "teacher@example.edu", "teacher_password": "shown-to-visitors",
+            "student_email": "student@example.edu", "student_password": "shown-to-visitors",
+        }
+        with patch("auth_ui.read_secret", side_effect=lambda _section, key: demo.get(key, "")):
+            self.app.run()
+            self.assertFalse([b for b in self.app.button if b.key == "register_submit"])
+            self.app.button(key="demo_teacher").click().run()
+        self.assertEqual(len(self.app.exception), 0)
+        self.assertEqual(self.fake.role, "Teacher")
+        self.assertIn("Face Attendance", self.app.sidebar.radio[0].options)
 
     def test_unconfigured_auth_blocks_access_and_disables_forms(self):
         with patch(

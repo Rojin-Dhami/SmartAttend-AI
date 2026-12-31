@@ -9,6 +9,7 @@ from postgrest.exceptions import APIError
 from supabase_auth.errors import AuthError, AuthRetryableError, AuthWeakPasswordError
 
 from auth import AccountDisabledError, ProfileError, clear_local_session, complete_login
+from database.supabase_client import read_secret
 
 
 LOGO = Path(__file__).resolve().parent / "assets" / "smartattend-logo.svg"
@@ -34,6 +35,41 @@ def _finish_authentication(client, response):
     st.rerun()
 
 
+def _sign_in(client, email, password):
+    try:
+        response = client.auth.sign_in_with_password(
+            {"email": email, "password": password}
+        )
+    except (AuthRetryableError, httpx.HTTPError):
+        st.error("Could not reach Supabase. Check your connection and try again.")
+        return
+    except AuthError:
+        st.error("Sign-in failed. Check your credentials and confirm your email address.")
+        return
+    _finish_authentication(client, response)
+
+
+def _demo_login(role):
+    """Return the public demo login for a role. It exists only on the demo site."""
+    return read_secret("demo", f"{role}_email"), read_secret("demo", f"{role}_password")
+
+
+def is_demo():
+    return all(_demo_login("teacher"))
+
+
+def _render_demo_logins(client, disabled):
+    st.info("This is a demo. Every student, teacher, and attendance record is invented.")
+    for column, role in zip(st.columns(2), ("teacher", "student")):
+        email, password = _demo_login(role)
+        if email and password and column.button(
+            f"Try as {role.capitalize()}", key=f"demo_{role}", type="primary",
+            disabled=disabled, width="stretch",
+        ):
+            _sign_in(client, email, password)
+    st.caption("Please do not enter real names or other people's photos or voices.")
+
+
 def _render_sign_in(client, disabled):
     st.subheader("Sign in")
     with st.form("sign_in_form"):
@@ -47,17 +83,7 @@ def _render_sign_in(client, disabled):
     if not EMAIL_PATTERN.fullmatch(email.strip()) or not password:
         st.error("Enter a valid email address and password.")
         return
-    try:
-        response = client.auth.sign_in_with_password(
-            {"email": email.strip(), "password": password}
-        )
-    except (AuthRetryableError, httpx.HTTPError):
-        st.error("Could not reach Supabase. Check your connection and try again.")
-        return
-    except AuthError:
-        st.error("Sign-in failed. Check your credentials and confirm your email address.")
-        return
-    _finish_authentication(client, response)
+    _sign_in(client, email.strip(), password)
 
 
 def _render_password_recovery(client, disabled):
@@ -242,6 +268,11 @@ def render_auth_page(client, setup_error=None):
     with center:
         st.image(str(LOGO), width=56)
         st.title("Welcome to SmartAttend AI")
+        if is_demo():
+            _render_demo_logins(client, disabled)
+            with st.expander("Sign in with another account"):
+                _render_sign_in(client, disabled)
+            return
         st.caption("Sign in to your attendance workspace, or create a student account.")
         login_tab, registration_tab = st.tabs(["Sign in", "Register"])
         with login_tab:
