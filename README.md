@@ -2,8 +2,8 @@
 
 SmartAttend AI is a Streamlit attendance-management workspace for schools and
 colleges. The current development stage connects account and academic-directory
-management to Supabase. Face/voice recognition and attendance recording are not
-implemented.
+management to Supabase and lets Admins register student faces. Taking attendance by
+face or voice is not implemented yet.
 
 ## Run on Windows
 
@@ -21,7 +21,7 @@ Open the local URL printed by Streamlit.
    anon) key.
 2. In the Supabase SQL Editor, run [`supabase/schema.sql`](supabase/schema.sql).
    It keeps the existing Auth profile and role setup and adds teachers, classes,
-   students, subjects, foreign keys, and row-level security (RLS). It does not
+   students, subjects, face templates, foreign keys, and row-level security (RLS). It does not
    create a Sections table or an attendance table. Re-running the SQL is intended
    to be safe and does not delete existing data.
 3. Configure the app using either environment variables:
@@ -49,6 +49,16 @@ Open the local URL printed by Streamlit.
    **User Management**. Users register themselves as Students. The Admin then
    adds their academic record and optionally links that record to the account.
 
+8. For **Face Registration**, create the encryption key once, then restart the app:
+
+   ```powershell
+   .\.venv\Scripts\python.exe scripts\create_face_key.py
+   ```
+
+   It adds `[face] encryption_key` to `.streamlit/secrets.toml` without displaying it.
+   `FACE_ENCRYPTION_KEY` in the environment also works. Keep a private backup: if the
+   key is lost, every student must register again.
+
 The app reads role and account status from `profiles`; signup metadata cannot set
 privileged roles. Authenticated users cannot edit profiles directly. The SQL
 role/status functions protect Admin changes and prevent self-change or disabling
@@ -65,6 +75,10 @@ or demoting the last active Admin.
 - **students**: student number, contact details, optional account link, optional
   class, roll number, and enrollment date.
 - **subjects**: subject name/code, class, and optional assigned teacher.
+
+- **face_templates**: one encrypted face template per student, with who gave consent
+  and when. Photos are never stored. Only Admins can read or change this table, and
+  deleting a student deletes their template.
 
 Admins can create, view, edit, and delete the academic records. Teachers can
 read classes and students assigned either as class teacher or through a subject
@@ -85,10 +99,40 @@ existing authentication flow and **User Management** page.
 - Student profile and linked academic information.
 - Existing login, student registration, email verification, password recovery,
   and Admin account-role/access controls.
+- Admin face registration: consent, 3 checked photos, encrypted storage, a match test,
+  and deletion.
 - Attendance records, reports, face attendance, and voice attendance are
-  placeholders. No camera, microphone, recognition, or attendance data is used.
+  placeholders. No attendance data is recorded.
 - Settings and login tokens remain session-only; durable login is deferred until
   a secure persistent session mechanism is added.
+
+## Face registration
+
+An Admin selects a student, records consent, and takes 3 photos. Each photo must show
+one clear face. The photo becomes 128 numbers (an embedding), which are encrypted and
+saved. Everything runs on the computer running the app. The first use downloads two
+OpenCV models (about 37 MB) into `models/` and checks them against fixed fingerprints:
+YuNet for detection (MIT) and SFace for embeddings (Apache 2.0).
+
+A face matches when its average similarity to a student's 3 photos is at least 0.40 and
+at least 0.05 above the next student. These limits were measured on the public LFW
+dataset, using 373 people and 1,200 strangers:
+
+| Group size | Recognised | Wrong person | Strangers accepted |
+|---|---|---|---|
+| 40 | 99.6% | 0.0% | 0.13% |
+| 300 | 99.6% | 0.0% | 0.95% |
+
+LFW is mostly news photos of adults, so expect different results in a classroom. Test
+with people who agreed to take part, using at least 4 photos each in
+`data/faces/<person>/` (ignored by Git), and delete the photos afterwards:
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.check_face_accuracy data\faces
+```
+
+Known limits: a printed photo or a phone screen can fool the system, and browsers only
+allow the camera on `localhost` or over HTTPS.
 
 ## Validate
 

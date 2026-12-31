@@ -1,7 +1,7 @@
 # AGENTS.md: SmartAttend AI
 
 Instructions for AI coding agents working in this repository.
-Based on the code as of **2026-12-30**. If this file and the code disagree, trust
+Based on the code as of **2026-12-31**. If this file and the code disagree, trust
 the code and correct this file (see [Keeping this file current](#16-keeping-this-file-current)).
 
 ## Mandatory rules
@@ -35,6 +35,7 @@ face-based attendance with voice-assisted attendance as an alternative.
 | Admin create/edit/delete for students, teachers, classes, subjects | Implemented |
 | Teacher and Student read-only views, My Profile, dashboard counts | Implemented |
 | User Management: change roles, disable/re-enable accounts | Implemented |
+| Face Registration (Admin): consent, 3 photos, encrypted template, match test | Implemented |
 | Settings page | Session only; nothing is saved to the database |
 | Face Attendance, Voice Attendance | Placeholder pages with a disabled button |
 | Attendance Records, Reports & Analytics | Placeholder pages; no attendance table exists |
@@ -48,6 +49,8 @@ face-based attendance with voice-assisted attendance as an alternative.
 | UI and server | Streamlit | `>=1.52,<2` |
 | Tables | pandas | `>=2.2,<4` |
 | Database and auth client | `supabase` (synchronous client) | `>=2.34,<3` |
+| Face detection and embeddings | OpenCV (YuNet and SFace models, run locally) | `>=5.1,<6` |
+| Face template encryption | `cryptography` (Fernet) | `>=46,<52` |
 | Charts | Altair; declared but **not currently imported** | `>=5.5,<7` |
 | Database and accounts | Supabase PostgreSQL and Supabase Auth | n/a |
 | Tests | `unittest` and Streamlit `AppTest` | standard library / Streamlit |
@@ -72,11 +75,16 @@ auth.py                     Session restore, AuthenticatedUser, profiles, roles,
 auth_ui.py                  Sign in, register, verify email, reset password
 management_ui.py            Dashboard, Students, Teachers, Classes & Subjects, My Profile
 admin_ui.py                 User Management (Admin only)
+face_ui.py                  Face Registration page (Admin only)
+face_engine.py              Photo checks, embeddings, and matching; no Streamlit or database code
 ui.py                       Shared UI helpers, CSS, placeholder pages, Settings
 database/supabase_client.py Creates the user client and the server-only admin client
 database/queries.py         Generic create/list/update/delete for the academic tables
+database/face_templates.py  Encrypts, saves, and loads face templates
+scripts/                    create_face_key.py, check_face_accuracy.py
+models/                     Downloaded face models (git-ignored)
 supabase/schema.sql         Whole database: tables, indexes, functions, trigger, RLS
-tests/                      test_app.py, test_database_queries.py, test_supabase_client.py
+tests/                      One test file per area; test_app.py covers the pages
 assets/smartattend-logo.svg Logo used by app.py and auth_ui.py
 .streamlit/config.toml      Theme
 .streamlit/secrets.toml     Local credentials (git-ignored)
@@ -117,7 +125,7 @@ plus SQL functions and policies in Supabase.
   update `RECORD_COLUMNS`, `RECORD_ORDER`, and `RECORD_FILTERS`.
 - Pass the `client` in as an argument. Do not store it globally or in
   `st.cache_resource`: it carries one user's login, and sharing it could leak
-  access between users.
+  access between users. Only `load_engine` in `face_ui.py` is cached; it holds no user data.
 - Enforce permissions in RLS or SQL functions. Hiding a page is not security.
 
 ## 6. Database rules
@@ -132,6 +140,7 @@ SQL Editor. Agents must not assume a local edit has reached the live database.
 | `classes` | Class name, grade, section, room | `class_teacher_id` -> `teachers`, optional |
 | `students` | Student directory | `profile_id` -> `profiles`, optional and unique; `class_id` -> `classes`, optional |
 | `subjects` | Subject taught to one class | `class_id` -> `classes`, required; `teacher_id` -> `teachers`, optional |
+| `face_templates` | One encrypted face template per student, with consent details | `student_id` -> `students`, unique, cascade delete; `registered_by` -> `profiles` |
 
 - **There is no sections table.** `section` is a text column on `classes`. Keep it so.
 - An academic record and a login account are separate. An Admin links them with
@@ -207,8 +216,19 @@ Credentials come from environment variables first (`SUPABASE_URL`, `SUPABASE_KEY
 `SUPABASE_SERVICE_ROLE_KEY`), then `.streamlit/secrets.toml` (`[supabase]` with
 `url` and `key`; `[supabase_admin]` with `service_role_key`).
 
-Face and voice data will be sensitive biometric data about students. Agree consent,
-storage, access, and deletion with the user before building either feature.
+Face data is sensitive biometric data. These rules were agreed with the user:
+
+- Only Admins register faces, and only after consent is recorded (from a parent or
+  guardian for anyone under 18). The camera stays off until then.
+- **Never save, log, or upload photos.** Store only encrypted embeddings.
+- `[face] encryption_key` (or `FACE_ENCRYPTION_KEY`) encrypts templates. Never replace an
+  existing key: saved faces would become unreadable.
+- Each template is encrypted together with its student ID, so rows cannot be swapped.
+- Teachers cannot read templates. Decide with the user how face attendance will match
+  faces for a teacher before building it.
+- There is no liveness check, so a printed photo can fool matching.
+
+Agree the same points with the user before building voice features.
 
 ## 9. Coding standards
 
@@ -235,6 +255,8 @@ storage, access, and deletion with the user before building either feature.
   Table and RPC calls raise `httpx` errors.
 - Email codes can be 6 to 10 digits (`CODE_PATTERN` in `auth_ui.py`); this project's
   Supabase sends 8.
+- Face code raises `PhotoError` (show the message and let the user retry), `ModelError`,
+  and `FaceKeyError`.
 - `_error_text` maps PostgreSQL codes: `23505` duplicate, `23503` still referenced,
   `42501` permission denied.
 - Show users plain messages without tokens, keys, or stack traces.
@@ -268,11 +290,17 @@ There is no build step. "missing ScriptRunContext" warnings in tests are harmles
   updating the patches.
 - `FakeQuery` in `test_app.py` imitates RLS by hand. If you change a policy, update
   it too.
+- `test_app.py` replaces the camera and `load_engine` with fakes; no test uses real faces.
+- `MATCH_THRESHOLD`, `MATCH_MARGIN`, and averaging over 3 photos were chosen by
+  measurement (see `README.md`). Do not change them without measuring again with
+  `scripts/check_face_accuracy.py`. If you change the model, change `MODEL_NAME` too.
 - Add focused tests for new behaviour in the existing files.
 - Live tests need the user's permission. Label test data clearly and remove it.
 - **Checked against live Supabase on 2026-12-30:** the schema, unique indexes, RLS for
   all three roles, login, disabled accounts, Admin create/edit/delete, User Management,
   and sign-up and reset codes. **Not checked:** email templates and real email delivery.
+- `face_templates` and its RLS were checked on 2026-12-31 on a temporary local PostgreSQL
+  server, **not** on live Supabase. Taking photos with a real webcam was not checked.
 
 | Symptom | Likely cause |
 |---|---|
@@ -280,6 +308,7 @@ There is no build step. "missing ScriptRunContext" warnings in tests are harmles
 | `42501` error | Wrong role, inactive account, or `schema.sql` not applied |
 | Teacher or Student sees nothing | Their record is not linked, or has no class |
 | Email has a link instead of a code | Supabase email template lacks `{{ .Token }}` |
+| Face Registration cannot load face_templates | The latest `schema.sql` has not been run in Supabase |
 | User Management shows a warning | Service-role key is missing |
 
 ## 12. Known issues and constraints
@@ -299,7 +328,7 @@ Fix these only when asked or when your task touches them. Remove each entry once
 Constraints:
 
 - A browser refresh signs the user out. Do not work around this insecurely.
-- Attendance, face, and voice features need design decisions before any code.
+- Attendance and voice features need design decisions before any code.
 
 ## 13. Git guidelines
 
@@ -310,11 +339,6 @@ Constraints:
 - Never commit `.streamlit/secrets.toml`, `.env`, or `.venv/`.
 - Never commit real student data. `.gitignore` blocks CSV and Excel files, database
   backups, and `data/`, `uploads/`, and `recordings/`; keep photos and audio there.
-- As of the date above, `supabase/`, `assets/`, `README.md`, and
-  `.streamlit/config.toml` were **not yet committed**. A fresh clone would fail
-  without the logo in `assets/`. Check this before relying on the remote.
-- The last committed `requirements.txt` lists face-recognition and other packages
-  that the current uncommitted version removes. Do not restore them unasked.
 
 ## 14. Modifying existing code
 
