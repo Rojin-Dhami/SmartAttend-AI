@@ -8,7 +8,7 @@ from streamlit.errors import StreamlitSecretNotFoundError
 from supabase import Client, create_client
 
 
-def _secret(section: str, key: str) -> str:
+def read_secret(section: str, key: str) -> str:
     try:
         return str(st.secrets[section][key]).strip()
     except (StreamlitSecretNotFoundError, KeyError):
@@ -16,8 +16,8 @@ def _secret(section: str, key: str) -> str:
 
 
 def _project_settings() -> tuple[str, str]:
-    url = os.getenv("SUPABASE_URL", "").strip() or _secret("supabase", "url")
-    key = os.getenv("SUPABASE_KEY", "").strip() or _secret("supabase", "key")
+    url = os.getenv("SUPABASE_URL", "").strip() or read_secret("supabase", "url")
+    key = os.getenv("SUPABASE_KEY", "").strip() or read_secret("supabase", "key")
     return url, key
 
 
@@ -41,7 +41,7 @@ def get_supabase_admin_client() -> tuple[Client | None, str | None]:
     url, _ = _project_settings()
     service_key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
     if not service_key:
-        service_key = _secret("supabase_admin", "service_role_key")
+        service_key = read_secret("supabase_admin", "service_role_key")
     if not url or not service_key:
         return None, (
             "Admin User Management needs SUPABASE_SERVICE_ROLE_KEY on the server "

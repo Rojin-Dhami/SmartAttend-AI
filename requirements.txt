@@ -3,3 +3,4 @@ pandas>=2.2,<4
 altair>=5.5,<7
 supabase>=2.34,<3
 opencv-python-headless>=5.1,<6
+cryptography>=46,<52

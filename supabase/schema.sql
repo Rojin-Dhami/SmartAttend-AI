@@ -453,6 +453,36 @@ create policy "Students read their subjects"
     to authenticated
     using ((select public.is_student_enrolled_in_class(class_id)));
 
+-- 8. Face templates: encrypted face numbers, never photos. The app encrypts them
+-- before saving, and only an active Admin can read or change them.
+create table if not exists public.face_templates (
+    id uuid primary key default gen_random_uuid(),
+    student_id uuid not null unique references public.students (id) on delete cascade,
+    encrypted_template text not null,
+    model_name text not null,
+    photo_count smallint not null check (photo_count > 0),
+    consent_given_by text not null
+        check (consent_given_by in ('Student', 'Parent or guardian')),
+    consent_at timestamptz not null default now(),
+    registered_by uuid references public.profiles (id) on delete set null,
+    created_at timestamptz not null default now()
+);
+
+alter table public.face_templates enable row level security;
+revoke all on table public.face_templates from public, anon, authenticated;
+grant select, insert, update, delete on table public.face_templates to authenticated;
+
+drop policy if exists "Admins manage face templates" on public.face_templates;
+create policy "Admins manage face templates"
+    on public.face_templates
+    for all
+    to authenticated
+    using ((select public.is_active_admin()))
+    with check (
+        (select public.is_active_admin())
+        and registered_by = (select auth.uid())
+    );
+
 -- First Admin bootstrap: run manually in the trusted Supabase SQL Editor
 -- after that person has registered and verified their email.
 -- update public.profiles
@@ -465,4 +495,4 @@ create policy "Students read their subjects"
 -- This trusted SQL Editor update is intentionally separate from public signup.
 --
 -- Future attendance records can reference students.id, classes.id, and subjects.id.
--- Attendance recording and biometric data storage are intentionally not included.
+-- Attendance recording is intentionally not included.

@@ -20,6 +20,11 @@ RECORD_COLUMNS = {
     "subjects": (
         "id, subject_name, subject_code, class_id, teacher_id, description, created_at"
     ),
+    # The encrypted template is left out; database/face_templates.py reads it.
+    "face_templates": (
+        "id, student_id, model_name, photo_count, consent_given_by, consent_at, "
+        "registered_by, created_at"
+    ),
 }
 
 RECORD_ORDER = {
@@ -27,6 +32,7 @@ RECORD_ORDER = {
     "teachers": "full_name",
     "classes": "class_name",
     "subjects": "subject_name",
+    "face_templates": "consent_at",
 }
 
 RECORD_FILTERS = {
@@ -34,6 +40,7 @@ RECORD_FILTERS = {
     "teachers": {"profile_id"},
     "classes": {"class_teacher_id"},
     "subjects": {"class_id", "teacher_id"},
+    "face_templates": {"student_id"},
 }
 
 
