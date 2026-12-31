@@ -9,11 +9,11 @@ import streamlit as st
 from postgrest.exceptions import APIError
 from supabase import Client
 
+from attendance_stats import format_percentage, percentage
 from attendance_ui import _roll_order, _student_name
 from auth import AuthenticatedUser, list_profiles
 from database.attendance import (
     STATUSES,
-    attendance_percentage,
     delete_session,
     get_school_today,
     list_session_changes,
@@ -40,13 +40,13 @@ def _school_time(value: str) -> str:
     return datetime.fromisoformat(value).astimezone(SCHOOL_TIME_ZONE).strftime("%d %b %Y, %H:%M")
 
 
-def _date_range(client: Client) -> tuple[date, date] | None:
+def _date_range(client: Client, page: str = "records") -> tuple[date, date] | None:
     today = get_school_today(client)
     first, second = st.columns(2)
     start = first.date_input(
-        "From date", value=today - timedelta(days=30), max_value=today, key="records_from"
+        "From date", value=today - timedelta(days=30), max_value=today, key=f"{page}_from"
     )
-    end = second.date_input("To date", value=today, max_value=today, key="records_to")
+    end = second.date_input("To date", value=today, max_value=today, key=f"{page}_to")
     if start > end:
         st.error("From date must be on or before To date.")
         return None
@@ -64,11 +64,12 @@ def _render_student_history(
         st.info("No attendance was recorded for these dates.")
         return
     statuses = [row["status"] for row in records]
+    value = percentage(*(statuses.count(status) for status in ("Present", "Late", "Absent")))
     metrics(
-        [("Attendance", f"{attendance_percentage(records):.1f}%")]
+        [("Attendance", format_percentage(value))]
         + [(status, str(statuses.count(status))) for status in STATUSES]
     )
-    st.caption("Attendance counts Present and Late, out of all records including Excused.")
+    st.caption("Attendance counts Present and Late. Excused sessions are left out.")
     _display_table(
         records,
         {"session_date": "Date", "subject_id": "Subject", "status": "Status"},

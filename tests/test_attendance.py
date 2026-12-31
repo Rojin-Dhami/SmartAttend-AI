@@ -4,7 +4,14 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from database import attendance
-from database.attendance import attendance_percentage, delete_session, list_sessions
+from attendance_stats import (
+    attendance_trend,
+    format_percentage,
+    low_attendance,
+    percentage,
+    to_csv,
+)
+from database.attendance import delete_session, list_sessions
 
 
 class PagedQuery:
@@ -43,10 +50,46 @@ class AttendanceDataTests(unittest.TestCase):
         with self.assertRaises(LookupError):
             delete_session(SimpleNamespace(table=lambda _name: query), "missing")
 
-    def test_percentage_counts_late_as_attended(self):
-        records = [{"status": status} for status in ("Present", "Late", "Absent", "Excused")]
-        self.assertEqual(attendance_percentage(records), 50)
-        self.assertIsNone(attendance_percentage([]))
+
+def counts(present=0, late=0, absent=0, excused=0, **extra):
+    return {"present": present, "late": late, "absent": absent, "excused": excused, **extra}
+
+
+class AttendanceStatsTests(unittest.TestCase):
+    def test_percentage_counts_late_and_leaves_out_excused(self):
+        self.assertEqual(percentage(2, 1, 1), 75)
+        self.assertIsNone(percentage(0, 0, 0))
+        self.assertEqual(format_percentage(None), "No data")
+
+    def test_trend_by_day_and_by_week_from_sunday(self):
+        sessions = [
+            counts(present=1, session_date="2026-01-03"),  # Saturday
+            counts(absent=1, session_date="2026-01-04"),  # Sunday
+            counts(present=3, session_date="2026-01-06"),
+            counts(excused=5, session_date="2026-01-20"),
+        ]
+        daily = attendance_trend(sessions, weekly=False)
+        self.assertEqual(list(daily["Attendance"]), [100, 0, 100])
+        weekly = attendance_trend(sessions, weekly=True)
+        self.assertEqual([str(day.date()) for day in weekly["Date"]], ["2025-12-28", "2026-01-04"])
+        self.assertEqual(list(weekly["Attendance"]), [100, 75])
+
+    def test_low_attendance_needs_enough_sessions_and_sorts_lowest_first(self):
+        totals = [
+            counts(present=3, absent=2, student_id="60%"),
+            counts(present=1, absent=4, student_id="20%"),
+            counts(present=3, absent=1, excused=9, student_id="too few"),
+            counts(present=3, late=0, absent=1, student_id="also too few"),
+            counts(present=6, absent=2, student_id="75% exactly"),
+        ]
+        self.assertEqual([row["student_id"] for row in low_attendance(totals, 75)], ["20%", "60%"])
+
+    def test_csv_keeps_nepali_names_and_disables_formulas(self):
+        data = to_csv([{"Student": "सीता", "Absent": -1}, {"Student": "=1+1", "Absent": 2}])
+        self.assertTrue(data.startswith(b"\xef\xbb\xbf"))
+        text = data.decode("utf-8-sig")
+        self.assertIn("सीता,-1", text)
+        self.assertIn("'=1+1,2", text)
 
 
 if __name__ == "__main__":

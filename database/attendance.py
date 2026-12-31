@@ -117,9 +117,20 @@ def delete_session(client: Client, session_id: str) -> None:
         raise LookupError("Attendance not found or delete was denied by row-level security.")
 
 
-def attendance_percentage(records: list[dict[str, Any]]) -> float | None:
-    """Present and Late count as attended, out of every record including Excused."""
-    if not records:
-        return None
-    attended = sum(row["status"] in ("Present", "Late") for row in records)
-    return 100 * attended / len(records)
+def list_student_totals(
+    client: Client,
+    start: date,
+    end: date,
+    class_id: str | None = None,
+    subject_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """Each student's totals, added up by the database for the sessions the user may see."""
+    params = {
+        "start_date": start.isoformat(),
+        "end_date": end.isoformat(),
+        "target_class_id": class_id,
+        "target_subject_id": subject_id,
+    }
+    return _fetch_all(
+        lambda: client.rpc("attendance_student_totals", params).order("student_id")
+    )
