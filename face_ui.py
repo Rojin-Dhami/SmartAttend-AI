@@ -1,0 +1,304 @@
+"""Admin page for registering student faces and testing matches."""
+
+from typing import Any
+
+import httpx
+import numpy as np
+import streamlit as st
+from cryptography.fernet import Fernet
+from postgrest.exceptions import APIError
+from supabase import Client
+
+from auth import AuthenticatedUser
+from database.face_templates import (
+    CONSENT_OPTIONS,
+    FaceKeyError,
+    get_cipher,
+    load_templates,
+    save_template,
+)
+from database.queries import delete_record
+from face_engine import (
+    MATCH_THRESHOLD,
+    MODEL_NAME,
+    PHOTOS_PER_STUDENT,
+    SAME_PERSON_THRESHOLD,
+    FaceEngine,
+    ModelError,
+    PhotoError,
+    find_match,
+    rank_students,
+    template_score,
+)
+from management_ui import (
+    _class_labels,
+    _display_table,
+    _error_text,
+    _load_records,
+    _run_write,
+    _show_notice,
+)
+from ui import heading
+
+
+PHOTO_PROMPTS = [
+    "Look straight at the camera",
+    "Turn your head slightly to the left",
+    "Turn your head slightly to the right",
+]
+
+
+# The engine holds only the AI models, never user data, so sharing it is safe.
+@st.cache_resource(show_spinner="Preparing the face models. The first time downloads about 37 MB.")
+def load_engine() -> FaceEngine:
+    return FaceEngine()
+
+
+def _new_capture(student_id: str) -> dict[str, Any]:
+    """Start again with no photos. A new round gives the widgets fresh keys."""
+    previous = st.session_state.get("face_capture", {})
+    capture = {
+        "student_id": student_id,
+        "round": previous.get("round", 0) + 1,
+        "embeddings": [],
+    }
+    st.session_state["face_capture"] = capture
+    return capture
+
+
+def _load_saved_faces(client: Client, cipher: Fernet) -> dict[str, list[np.ndarray]] | None:
+    try:
+        return load_templates(client, cipher)
+    except FaceKeyError as error:
+        st.error(str(error))
+    except (APIError, httpx.HTTPError) as error:
+        st.error(_error_text(error, "load face data"))
+    return None
+
+
+def _render_photo_step(engine: FaceEngine, capture: dict[str, Any]) -> None:
+    embeddings = capture["embeddings"]
+    number = len(embeddings)
+    photo = st.camera_input(
+        f"Photo {number + 1} of {PHOTOS_PER_STUDENT}: {PHOTO_PROMPTS[number]}",
+        key=f"face_photo_{capture['round']}_{number}",
+    )
+    if photo is None:
+        return
+    try:
+        embedding = engine.embed_single_face(photo.getvalue())
+    except PhotoError as error:
+        st.error(f"{error} Clear the photo to try again.")
+        return
+    if embeddings and template_score(embedding, embeddings) < SAME_PERSON_THRESHOLD:
+        st.error(
+            "This does not look like the same person as the earlier photos. "
+            "Clear the photo to try again, or start again."
+        )
+        return
+    embeddings.append(embedding)
+    st.rerun()
+
+
+def _render_save_step(
+    client: Client,
+    cipher: Fernet,
+    current_user: AuthenticatedUser,
+    student: dict[str, Any],
+    names: dict[str, str],
+    capture: dict[str, Any],
+    consent_given_by: str,
+) -> None:
+    saved = _load_saved_faces(client, cipher)
+    if saved is None:
+        return
+    others = {key: value for key, value in saved.items() if key != student["id"]}
+    ranked = rank_students(np.mean(capture["embeddings"], axis=0), others)
+    looks_like_other = bool(ranked) and ranked[0][1] >= MATCH_THRESHOLD
+    confirmed = True
+    if looks_like_other:
+        other = names.get(ranked[0][0], "another student")
+        st.warning(f"This face looks like {other}, who is already registered.")
+        confirmed = st.checkbox(
+            "I checked: these are two different people.",
+            key=f"face_different_{capture['round']}",
+        )
+
+    st.success(f"{PHOTOS_PER_STUDENT} good photos taken.")
+    if not st.button("Save face", type="primary", key="face_save", disabled=not confirmed):
+        return
+
+    def save() -> None:
+        save_template(
+            client, cipher, student["id"], capture["embeddings"],
+            consent_given_by, current_user.user_id,
+        )
+        _new_capture(student["id"])
+
+    _run_write("save the face", f"Registered {student['full_name']}'s face.", save)
+
+
+def _render_registration(
+    client: Client,
+    cipher: Fernet,
+    engine: FaceEngine,
+    current_user: AuthenticatedUser,
+    students: list[dict[str, Any]],
+    names: dict[str, str],
+    registered: dict[str, dict[str, Any]],
+) -> None:
+    student_id = st.selectbox(
+        "Student", list(names), format_func=lambda value: names[value], key="face_student"
+    )
+    student = next(row for row in students if row["id"] == student_id)
+    capture = st.session_state.get("face_capture")
+    if not capture or capture["student_id"] != student_id:
+        capture = _new_capture(student_id)
+    if student_id in registered:
+        st.info("This student already has a registered face. Saving again replaces it.")
+
+    consent_given_by = st.selectbox(
+        "Consent given by", CONSENT_OPTIONS, key=f"face_consent_by_{capture['round']}"
+    )
+    consented = st.checkbox(
+        "They agreed to face registration for attendance. For anyone under 18, "
+        "a parent or guardian agreed.",
+        key=f"face_consent_{capture['round']}",
+    )
+    st.caption("Photos are never saved. Only encrypted numbers describing the face are stored.")
+    if not consented:
+        st.info("Record consent to turn on the camera.")
+        return
+
+    if len(capture["embeddings"]) < PHOTOS_PER_STUDENT:
+        _render_photo_step(engine, capture)
+    else:
+        _render_save_step(
+            client, cipher, current_user, student, names, capture, consent_given_by
+        )
+    if capture["embeddings"] and st.button("Start again", key="face_restart"):
+        _new_capture(student_id)
+        st.rerun()
+
+
+def _render_test_match(
+    client: Client,
+    cipher: Fernet,
+    engine: FaceEngine,
+    names: dict[str, str],
+) -> None:
+    st.caption("Checks one face against every registered student. Nothing is saved.")
+    photo = st.camera_input("Take a photo to test", key="face_test_photo")
+    if photo is None:
+        return
+    try:
+        embedding = engine.embed_single_face(photo.getvalue())
+    except PhotoError as error:
+        st.error(f"{error} Clear the photo to try again.")
+        return
+    saved = _load_saved_faces(client, cipher)
+    if saved is None:
+        return
+    if not saved:
+        st.info("No faces are registered yet.")
+        return
+    student_id, score = find_match(embedding, saved)
+    if student_id is None:
+        st.warning(f"No confident match. Best similarity: {score:.2f}.")
+    else:
+        st.success(f"Matched {names.get(student_id, 'an unknown student')}. Similarity: {score:.2f}.")
+    st.caption(f"A match needs at least {MATCH_THRESHOLD:.2f} and a clear lead over other students.")
+
+
+def _face_status(record: dict[str, Any] | None) -> str:
+    if record is None:
+        return "Not registered"
+    return "Registered" if record["model_name"] == MODEL_NAME else "Register again"
+
+
+def _render_saved_faces(
+    client: Client,
+    students: list[dict[str, Any]],
+    names: dict[str, str],
+    class_labels: dict[str, str],
+    registered: dict[str, dict[str, Any]],
+) -> None:
+    rows = [registered.get(row["id"]) for row in students]
+    _display_table(
+        students,
+        {
+            "student_number": "Student number",
+            "full_name": "Full name",
+            "class_id": "Class",
+            "face": "Face",
+            "consent": "Consent given by",
+            "date": "Date",
+        },
+        {
+            "class_id": [class_labels.get(row.get("class_id"), "Unassigned") for row in students],
+            "face": [_face_status(row) for row in rows],
+            "consent": [row["consent_given_by"] if row else "" for row in rows],
+            "date": [str(row["consent_at"])[:10] if row else "" for row in rows],
+        },
+    )
+    if not registered:
+        return
+    with st.expander("Delete a registered face"):
+        student_id = st.selectbox(
+            "Face to delete",
+            list(registered),
+            format_func=lambda value: names.get(value, value),
+            key="face_delete_student",
+        )
+        name = names.get(student_id, "this student")
+        with st.form("delete_face"):
+            confirm = st.checkbox(
+                f"Delete the face data for {name} permanently.", key=f"face_delete_{student_id}"
+            )
+            submitted = st.form_submit_button("Delete face")
+        if submitted:
+            if not confirm:
+                st.error("Confirm the deletion before continuing.")
+            else:
+                _run_write(
+                    "delete the face data",
+                    f"Deleted the face data for {name}.",
+                    lambda: delete_record(client, "face_templates", registered[student_id]["id"]),
+                )
+
+
+def face_registration_page(client: Client, current_user: AuthenticatedUser) -> None:
+    heading("Face Registration", "Register student faces so they can be recognised for attendance.")
+    if current_user.role != "Admin":
+        st.error("Only an Admin can register faces.")
+        return
+    _show_notice()
+    students = _load_records(client, "students")
+    classes = _load_records(client, "classes")
+    faces = _load_records(client, "face_templates")
+    if students is None or classes is None or faces is None:
+        return
+    if not students:
+        st.info("Add a student on the Students page first.")
+        return
+
+    names = {row["id"]: f'{row["full_name"]} ? {row["student_number"]}' for row in students}
+    registered = {row["student_id"]: row for row in faces}
+    # A radio is used because tabs would turn on both cameras at once.
+    view = st.radio(
+        "View", ["Register", "Test match", "Registered faces"],
+        horizontal=True, key="face_view", label_visibility="collapsed",
+    )
+    if view == "Registered faces":
+        _render_saved_faces(client, students, names, _class_labels(classes), registered)
+        return
+    try:
+        cipher = get_cipher()
+        engine = load_engine()
+    except (FaceKeyError, ModelError) as error:
+        st.error(str(error))
+        return
+    if view == "Register":
+        _render_registration(client, cipher, engine, current_user, students, names, registered)
+    else:
+        _render_test_match(client, cipher, engine, names)

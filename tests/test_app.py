@@ -3,8 +3,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import numpy as np
+from cryptography.fernet import Fernet
 from streamlit.testing.v1 import AppTest
 from supabase_auth.errors import AuthRetryableError, AuthWeakPasswordError
+
+from face_engine import EMBEDDING_SIZE, PhotoError
 
 
 APP = Path(__file__).resolve().parents[1] / "app.py"
@@ -307,6 +311,7 @@ class FakeClient:
                 {"id": "subject-001", "subject_name": "English", "subject_code": "ENG", "class_id": "class-10a", "teacher_id": "teacher-001", "description": None, "created_at": "2026-01-01T00:00:00Z"},
                 {"id": "subject-002", "subject_name": "Mathematics", "subject_code": "MATH", "class_id": "class-11a", "teacher_id": "teacher-001", "description": None, "created_at": "2026-01-02T00:00:00Z"},
             ],
+            "face_templates": [],
         }
         self.users = [
             self.auth.user,
@@ -366,6 +371,17 @@ class FakeAdminClient:
         self.auth = SimpleNamespace(admin=FakeAdminAuth(users))
 
 
+class FakeFaceEngine:
+    """Photo bytes name the person, so tests need no real faces or models."""
+
+    def embed_single_face(self, data):
+        if data == b"blurry":
+            raise PhotoError("The photo is blurry.")
+        vector = np.zeros(EMBEDDING_SIZE, dtype=np.float32)
+        vector[data[0]] = 1
+        return vector
+
+
 class PrototypeTests(unittest.TestCase):
     def setUp(self):
         self.fake = FakeClient()
@@ -379,6 +395,14 @@ class PrototypeTests(unittest.TestCase):
         )
         self.client_patch.start()
         self.admin_patch.start()
+        self.photo = None
+        for target in (
+            patch("face_ui.load_engine", return_value=FakeFaceEngine()),
+            patch("face_ui.st.camera_input", side_effect=self.take_photo),
+            patch.dict("os.environ", {"FACE_ENCRYPTION_KEY": Fernet.generate_key().decode()}),
+        ):
+            target.start()
+            self.addCleanup(target.stop)
         self.addCleanup(self.client_patch.stop)
         self.addCleanup(self.admin_patch.stop)
         self.app = AppTest.from_file(str(APP), default_timeout=20)
@@ -388,6 +412,24 @@ class PrototypeTests(unittest.TestCase):
         }
         self.app.run()
         self.assertEqual(len(self.app.exception), 0)
+
+    def take_photo(self, *_args, **_kwargs):
+        photo, self.photo = self.photo, None
+        return None if photo is None else SimpleNamespace(getvalue=lambda: photo)
+
+    def photograph(self, *photos):
+        for photo in photos:
+            self.photo = photo
+            self.app.run()
+            self.assertEqual(len(self.app.exception), 0)
+
+    def give_consent(self):
+        next(c for c in self.app.checkbox if c.label.startswith("They agreed")).check().run()
+
+    def register_face(self, student_id, person):
+        self.app.selectbox(key="face_student").set_value(student_id).run()
+        self.give_consent()
+        self.photograph(person, person, person)
 
     def navigate(self, page):
         self.app.sidebar.radio(key=f"navigation_{self.fake.role}").set_value(page).run()
@@ -410,6 +452,7 @@ class PrototypeTests(unittest.TestCase):
                 self.assertIn("Students", options)
                 self.assertNotIn("Teachers", options)
                 self.assertNotIn("User Management", options)
+                self.assertNotIn("Face Registration", options)
             if role == "Admin":
                 self.assertIn("User Management", options)
             for page in options:
@@ -496,6 +539,72 @@ class PrototypeTests(unittest.TestCase):
                     if (rows[second_id].get(key) or None) != (value or None)
                 }
                 self.assertEqual(changed, {field})
+
+    def test_face_registration_needs_consent_and_three_good_photos(self):
+        faces = self.fake.tables["face_templates"]
+        self.navigate("Face Registration")
+        self.photograph(b"A")
+        self.assertEqual(self.app.session_state["face_capture"]["embeddings"], [])
+
+        self.photo = None
+        self.give_consent()
+        self.photograph(b"blurry")
+        self.assertIn("blurry", self.app.error[0].value)
+        self.photograph(b"A", b"B")
+        self.assertIn("same person", self.app.error[0].value)
+        self.photograph(b"A", b"A")
+        self.assertEqual(faces, [])
+        self.app.button(key="face_save").click().run()
+
+        self.assertEqual(len(self.app.exception), 0)
+        self.assertEqual(
+            (faces[0]["student_id"], faces[0]["registered_by"], faces[0]["photo_count"]),
+            ("student-001", "user-001", 3),
+        )
+        self.assertEqual(self.app.session_state["face_capture"]["embeddings"], [])
+        self.assertFalse(next(c for c in self.app.checkbox if c.label.startswith("They agreed")).value)
+
+    def test_switching_student_discards_earlier_photos(self):
+        self.navigate("Face Registration")
+        self.give_consent()
+        self.photograph(b"A", b"A")
+        self.app.selectbox(key="face_student").set_value("student-002").run()
+        capture = self.app.session_state["face_capture"]
+        self.assertEqual((capture["student_id"], capture["embeddings"]), ("student-002", []))
+
+    def test_same_face_for_two_students_needs_confirmation(self):
+        self.navigate("Face Registration")
+        self.register_face("student-001", b"A")
+        self.app.button(key="face_save").click().run()
+        self.register_face("student-002", b"A")
+        self.assertIn("Aanya Shah", self.app.warning[0].value)
+        self.assertTrue(self.app.button(key="face_save").disabled)
+        next(c for c in self.app.checkbox if c.label.startswith("I checked")).check().run()
+        self.assertFalse(self.app.button(key="face_save").disabled)
+
+    def test_match_and_delete_a_registered_face(self):
+        self.navigate("Face Registration")
+        self.register_face("student-001", b"A")
+        self.app.button(key="face_save").click().run()
+        self.app.radio(key="face_view").set_value("Test match").run()
+        self.photograph(b"A")
+        self.assertIn("Aanya Shah", self.app.success[0].value)
+        self.photograph(b"B")
+        self.assertIn("No confident match", self.app.warning[0].value)
+
+        self.app.radio(key="face_view").set_value("Registered faces").run()
+        self.assertEqual(list(self.app.dataframe[0].value["Face"]), ["Registered", "Not registered"])
+        delete = next(b for b in self.app.button if b.label == "Delete face")
+        delete.click().run()
+        self.assertEqual(len(self.fake.tables["face_templates"]), 1)
+        self.app.checkbox(key="face_delete_student-001").check()
+        next(b for b in self.app.button if b.label == "Delete face").click().run()
+        self.assertEqual(self.fake.tables["face_templates"], [])
+
+    def test_missing_face_key_is_explained(self):
+        with patch.dict("os.environ", {"FACE_ENCRYPTION_KEY": "bad"}):
+            self.navigate("Face Registration")
+        self.assertIn("encryption key", self.app.error[0].value)
 
     def test_settings_persist_when_navigating(self):
         self.navigate("Settings")

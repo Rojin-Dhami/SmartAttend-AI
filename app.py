@@ -8,6 +8,7 @@ from admin_ui import render_user_management
 from auth import restore_authenticated_user, sign_out
 from auth_ui import render_auth_page
 from database.supabase_client import get_supabase_client
+from face_ui import face_registration_page
 from management_ui import (
     classes_page,
     dashboard,
@@ -23,7 +24,7 @@ LOGO = ROOT / "assets" / "smartattend-logo.svg"
 ROLE_PAGES = {
     "Admin": [
         "Dashboard", "Students", "Teachers", "Classes & Subjects",
-        "Face Attendance", "Voice Attendance", "Attendance Records",
+        "Face Registration", "Face Attendance", "Voice Attendance", "Attendance Records",
         "Reports & Analytics", "Settings", "My Profile", "User Management",
     ],
     "Teacher": [
@@ -92,6 +93,8 @@ def main():
         teachers_page(client, user)
     elif page == "Classes & Subjects":
         classes_page(client, user)
+    elif page == "Face Registration":
+        face_registration_page(client, user)
     elif page == "My Profile":
         profile_page(client, user)
     elif page == "User Management":

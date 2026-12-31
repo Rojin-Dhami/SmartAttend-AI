@@ -132,6 +132,7 @@ def settings_page():
     st.subheader("Feature status")
     table(pd.DataFrame([
         {"Feature": "Academic records", "Status": "Supabase-backed"},
+        {"Feature": "Face registration", "Status": "Available to Admins"},
         {"Feature": "Face and voice attendance", "Status": "Planned"},
         {"Feature": "Attendance history and analytics", "Status": "Planned"},
     ]))
