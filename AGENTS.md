@@ -37,8 +37,9 @@ face-based attendance with voice-assisted attendance as an alternative.
 | User Management: change roles, disable/re-enable accounts | Implemented |
 | Face Registration (Admin): consent, 3 photos, encrypted template, match test for one person or a group | Implemented |
 | Settings page | Session only; nothing is saved to the database |
-| Face Attendance, Voice Attendance | Placeholder pages with a disabled button |
-| Attendance Records, Reports & Analytics | Placeholder pages; no attendance table exists |
+| Face Attendance (teachers and Admins): photo suggestions, manual check, save | Implemented |
+| Attendance Records: by session or student, corrections log, Admin delete | Implemented |
+| Voice Attendance, Reports & Analytics | Placeholder pages |
 | Login that survives a browser refresh | Deliberately deferred |
 
 ## 2. Technology stack
@@ -75,11 +76,14 @@ auth.py                     Session restore, AuthenticatedUser, profiles, roles,
 auth_ui.py                  Sign in, register, verify email, reset password
 management_ui.py            Dashboard, Students, Teachers, Classes & Subjects, My Profile
 admin_ui.py                 User Management (Admin only)
+attendance_ui.py            Face Attendance page
+records_ui.py               Attendance Records page
 face_ui.py                  Face Registration page (Admin only)
 face_engine.py              Photo checks, embeddings, and matching; no Streamlit or database code
 ui.py                       Shared UI helpers, CSS, placeholder pages, Settings
 database/supabase_client.py Creates the user client and the server-only admin client
 database/queries.py         Generic create/list/update/delete for the academic tables
+database/attendance.py      Reads attendance and calls save_attendance
 database/face_templates.py  Encrypts, saves, and loads face templates
 scripts/                    create_face_key.py, check_face_accuracy.py
 models/                     Downloaded face models (git-ignored)
@@ -141,6 +145,12 @@ SQL Editor. Agents must not assume a local edit has reached the live database.
 | `students` | Student directory | `profile_id` -> `profiles`, optional and unique; `class_id` -> `classes`, optional |
 | `subjects` | Subject taught to one class | `class_id` -> `classes`, required; `teacher_id` -> `teachers`, optional |
 | `face_templates` | One encrypted face template per student, with consent details | `student_id` -> `students`, unique, cascade delete; `registered_by` -> `profiles` |
+| `attendance_sessions` | One per subject per day, with a `version` | `class_id`, `subject_id` (these block deletion); `taken_by`, `updated_by` -> `profiles` |
+| `attendance_records` | One status per student in a session | `session_id`, `student_id`, cascade delete |
+| `attendance_changes` | Log of corrections | `session_id`, `student_id`, cascade delete; `changed_by` -> `profiles` |
+
+Views `attendance_summary` (counts per session) and `attendance_details` (records with
+their date and subject) use `security_invoker`, so RLS applies. Keep that option.
 
 - **There is no sections table.** `section` is a text column on `classes`. Keep it so.
 - An academic record and a login account are separate. An Admin links them with
@@ -174,6 +184,9 @@ The app exposes no API of its own. It uses these through the `supabase` client:
 | Academic tables and profiles | `client.table(...)` |
 | Changing a role | RPC `admin_set_profile_role(target_user_id, new_role)` |
 | Enabling/disabling a profile | RPC `admin_set_profile_active(target_user_id, new_is_active)` |
+| Saving attendance | RPC `save_attendance(target_subject_id, target_date, expected_version, entries)` |
+| Today's date for the school | RPC `school_today()` |
+| Encrypted faces for one subject's class | RPC `attendance_face_templates(target_subject_id, target_model)` |
 | Login, sign-up, codes, sign-out | `client.auth.*` |
 | Listing accounts, ban/unban | `admin_client.auth.admin.*` |
 
@@ -224,11 +237,21 @@ Face data is sensitive biometric data. These rules were agreed with the user:
 - `[face] encryption_key` (or `FACE_ENCRYPTION_KEY`) encrypts templates. Never replace an
   existing key: saved faces would become unreadable.
 - Each template is encrypted together with its student ID, so rows cannot be swapped.
-- Teachers cannot read templates. Decide with the user how face attendance will match
-  faces for a teacher before building it.
+- Teachers cannot read `face_templates`. For face attendance, `attendance_face_templates`
+  returns only encrypted templates, only for a subject they may take. The app decrypts
+  them in memory and shows names. Never show or store decrypted embeddings.
 - There is no liveness check, so a printed photo can fool matching.
 
 Agree the same points with the user before building voice features.
+
+Attendance rules agreed with the user, enforced in `save_attendance`:
+
+- The subject's teacher, the class teacher, or an Admin can take attendance.
+- Teachers save only today's date; Admins can also save past dates.
+- Face matches are **suggestions**. Never mark anyone absent automatically, and never save
+  until every student has a status the teacher has seen.
+- Attendance tables cannot be written directly. Always use the RPC: it saves everything
+  or nothing, logs corrections, and rejects an outdated `version`.
 
 ## 9. Coding standards
 
@@ -257,6 +280,10 @@ Agree the same points with the user before building voice features.
   Supabase sends 8.
 - Face code raises `PhotoError` (show the message and let the user retry), `ModelError`,
   and `FaceKeyError`.
+- `save_attendance` raises `SA409` (saved by someone else) and `SA422` (class list changed);
+  `SAVE_ERRORS` in `attendance_ui.py` has the messages.
+- For queries that can pass 1,000 rows, use `_fetch_all` in `database/attendance.py`. Build a
+  new query for each page: calling `range()` twice on one query does not replace it.
 - `_error_text` maps PostgreSQL codes: `23505` duplicate, `23503` still referenced,
   `42501` permission denied.
 - Show users plain messages without tokens, keys, or stack traces.
@@ -288,6 +315,7 @@ There is no build step. "missing ScriptRunContext" warnings in tests are harmles
 - `test_app.py` patches `database.supabase_client.get_supabase_client` and
   `admin_ui.get_supabase_admin_client`. Moving those functions or imports means
   updating the patches.
+- `FakeClient.save_attendance` is a simple stand-in; it does not repeat the SQL rules.
 - `FakeQuery` in `test_app.py` imitates RLS by hand. If you change a policy, update
   it too.
 - `test_app.py` replaces the camera and `load_engine` with fakes; no test uses real faces.
@@ -304,7 +332,10 @@ There is no build step. "missing ScriptRunContext" warnings in tests are harmles
   all three roles, login, disabled accounts, Admin create/edit/delete, User Management,
   and sign-up and reset codes. **Not checked:** email templates and real email delivery.
 - `face_templates` and its RLS were checked on 2026-12-31 on a temporary local PostgreSQL
-  server, **not** on live Supabase. Taking photos with a real webcam was not checked.
+  server, **not** on live Supabase. The user confirmed registration and group matching
+  with real photos.
+- The attendance tables, RLS, and functions passed 49 checks on a temporary PostgreSQL 18
+  server on 2026-12-31. They were **not** checked on live Supabase.
 
 | Symptom | Likely cause |
 |---|---|
@@ -312,6 +343,7 @@ There is no build step. "missing ScriptRunContext" warnings in tests are harmles
 | `42501` error | Wrong role, inactive account, or `schema.sql` not applied |
 | Teacher or Student sees nothing | Their record is not linked, or has no class |
 | Email has a link instead of a code | Supabase email template lacks `{{ .Token }}` |
+| Attendance pages cannot load attendance | The latest `schema.sql` has not been run in Supabase |
 | Face Registration cannot load face_templates | The latest `schema.sql` has not been run in Supabase |
 | User Management shows a warning | Service-role key is missing |
 
@@ -332,7 +364,9 @@ Fix these only when asked or when your task touches them. Remove each entry once
 Constraints:
 
 - A browser refresh signs the user out. Do not work around this insecurely.
-- Attendance and voice features need design decisions before any code.
+- Voice attendance and reports need design decisions before any code.
+- A subject can have only one attendance session per day.
+- `school_today()` in `schema.sql` and `SCHOOL_TIME_ZONE` in `records_ui.py` must match.
 
 ## 13. Git guidelines
 
@@ -366,8 +400,7 @@ Constraints:
 6. Check it as Admin, Teacher, and Student, including with no data.
 7. Add tests, run the full suite, then update this file and `README.md`.
 
-Attendance is expected to reference `students.id`, `classes.id`, and `subjects.id`.
-Its table design is not decided yet, so propose it before building.
+Reports should read `attendance_summary` and `attendance_details` instead of new tables.
 
 ## 16. Keeping this file current
 

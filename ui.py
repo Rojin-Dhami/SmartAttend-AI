@@ -63,7 +63,7 @@ def attendance_placeholder(method):
         f"{method} Attendance",
         f"{method} attendance is planned; no camera or microphone is accessed.",
     )
-    st.info("Preview only. Attendance recording and recognition are not implemented.")
+    st.info("Preview only. Voice attendance is not available yet.")
     with st.container(border=True):
         st.subheader("Planned workflow")
         st.markdown(

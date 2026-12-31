@@ -2,8 +2,8 @@
 
 SmartAttend AI is a Streamlit attendance-management workspace for schools and
 colleges. The current development stage connects account and academic-directory
-management to Supabase and lets Admins register student faces. Taking attendance by
-face or voice is not implemented yet.
+management to Supabase, lets Admins register student faces, and lets teachers take
+attendance from class photos. Voice attendance and reports are not implemented yet.
 
 ## Run on Windows
 
@@ -21,8 +21,8 @@ Open the local URL printed by Streamlit.
    anon) key.
 2. In the Supabase SQL Editor, run [`supabase/schema.sql`](supabase/schema.sql).
    It keeps the existing Auth profile and role setup and adds teachers, classes,
-   students, subjects, face templates, foreign keys, and row-level security (RLS). It does not
-   create a Sections table or an attendance table. Re-running the SQL is intended
+   students, subjects, face templates, attendance, foreign keys, and row-level security
+   (RLS). It does not create a Sections table. Re-running the SQL is intended
    to be safe and does not delete existing data.
 3. Configure the app using either environment variables:
 
@@ -80,6 +80,9 @@ or demoting the last active Admin.
   and when. Photos are never stored. Only Admins can read or change this table, and
   deleting a student deletes their template.
 
+- **attendance_sessions**, **attendance_records**, **attendance_changes**: one session per
+  subject per day, one status per student in it, and a log of later corrections.
+
 Admins can create, view, edit, and delete the academic records. Teachers can
 read classes and students assigned either as class teacher or through a subject
 assignment. Students can read only their own linked record, class, and subjects.
@@ -101,8 +104,9 @@ existing authentication flow and **User Management** page.
   and Admin account-role/access controls.
 - Admin face registration: consent, 3 checked photos, encrypted storage, a match test,
   and deletion.
-- Attendance records, reports, face attendance, and voice attendance are
-  placeholders. No attendance data is recorded.
+- Face attendance for teachers and Admins, with a teacher check before saving.
+- Attendance records by session or student, with a log of corrections for Admins.
+- Voice attendance and reports are placeholders.
 - Settings and login tokens remain session-only; durable login is deferred until
   a secure persistent session mechanism is added.
 
@@ -138,6 +142,28 @@ faces under 30 pixels are not checked. For a large class, take several closer ph
 
 Known limits: a printed photo or a phone screen can fool the system, and browsers only
 allow the camera on `localhost` or over HTTPS.
+
+## Taking attendance
+
+1. Open **Face Attendance** and choose the class and subject.
+2. Photograph the class, or upload one or more photos. Recognised students are suggested
+   as Present, and each is counted once. Photos are never saved.
+3. Check the names, then choose a status for everyone else. Nobody is marked absent
+   automatically, and nothing is saved until every student has a status.
+4. Click **Save attendance**.
+
+It also works by hand, without photos. The database enforces these rules:
+
+- A teacher can take attendance for subjects they teach and for a class they lead.
+- Teachers can save or correct only today's attendance. Admins can also use past dates.
+- Corrections are logged with who made them. If two people save the same session, the
+  second is told instead of overwriting the first.
+- Classes and subjects with saved attendance cannot be deleted. Deleting a student also
+  deletes their attendance. Admins can delete a session in **Attendance Records**.
+
+"Today" uses Nepal time. For another place, change `school_today()` in
+`supabase/schema.sql` and `SCHOOL_TIME_ZONE` in `records_ui.py`. A subject can have only
+one session per day.
 
 ## Validate
 
