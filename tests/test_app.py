@@ -274,6 +274,12 @@ class FakeQuery:
         self.client.tables[self.table_name] = [
             row for row in rows if row not in targets
         ]
+        if self.table_name == "attendance_sessions":
+            deleted = {row["id"] for row in targets}
+            for table in ("attendance_records", "attendance_changes"):
+                self.client.tables[table] = [
+                    row for row in self.client.tables[table] if row["session_id"] not in deleted
+                ]
         return SimpleNamespace(data=[dict(row) for row in targets])
 
 
@@ -855,6 +861,60 @@ class PrototypeTests(unittest.TestCase):
         self.status("student-001").set_value("Present").run()
         self.app.button(key="attendance_save").click().run()
         self.assertEqual(self.saved_statuses(), {"student-001": ("Present", "Manual")})
+
+    def record(self, day, version=0, subject="subject-001", **statuses):
+        """Save attendance directly, for example record("2026-01-20", s001="Late")."""
+        self.fake.auth.set_role("Admin")
+        self.fake.save_attendance(subject, day, version, [
+            {"student_id": f"student-{key[1:]}", "status": status, "method": "Manual"}
+            for key, status in statuses.items()
+        ])
+
+    def test_student_sees_only_their_own_attendance(self):
+        self.add_classmates()
+        self.record("2026-01-20", s001="Present", s003="Absent", s004="Absent")
+        self.record("2026-01-21", s001="Absent", s003="Present", s004="Present")
+        self.record("2025-11-01", s001="Present", s003="Present", s004="Present")
+        self.select_role("Student")
+        self.navigate("Attendance Records")
+        self.assertEqual(self.app.metric[0].value, "50.0%")
+        frame = self.app.dataframe[0].value
+        self.assertEqual(list(frame["Date"]), ["2026-01-21", "2026-01-20"])
+        self.assertEqual(list(frame["Status"]), ["Absent", "Present"])
+        self.app.date_input(key="records_from").set_value(date(2025, 10, 1)).run()
+        self.assertEqual(len(self.app.dataframe[0].value), 3)
+
+    def test_teacher_sees_sessions_and_students_but_not_corrections(self):
+        self.add_classmates()
+        self.record("2026-01-20", s001="Present", s003="Absent", s004="Late")
+        self.record("2026-01-20", version=1, s001="Present", s003="Late", s004="Late")
+        self.select_role("Teacher")
+        self.navigate("Attendance Records")
+        row = self.app.dataframe[0].value.iloc[0]
+        self.assertEqual((row["Class"], row["Present"], row["Late"], row["Absent"]), ("10-A", 1, 2, 0))
+        self.assertEqual(len(self.app.dataframe[1].value), 3)
+        self.assertEqual(len(self.app.dataframe), 2)
+        self.assertFalse([b for b in self.app.button if b.label == "Delete attendance"])
+        self.app.radio(key="records_view").set_value("By student").run()
+        self.app.selectbox(key="records_student").set_value("student-003").run()
+        self.assertEqual(self.app.metric[0].value, "100.0%")
+
+    def test_admin_sees_corrections_and_can_delete_a_session(self):
+        self.record("2026-01-20", s001="Absent")
+        self.record("2026-01-20", version=1, s001="Present")
+        self.select_role("Admin")
+        self.navigate("Attendance Records")
+        change = self.app.dataframe[2].value.iloc[0]
+        self.assertEqual(
+            (change["When"], change["From"], change["To"], change["Changed by"]),
+            ("02 Feb 2026, 09:45", "Absent", "Present", "Alex Morgan"),
+        )
+        next(b for b in self.app.button if b.label == "Delete attendance").click().run()
+        self.assertEqual(len(self.fake.tables["attendance_sessions"]), 1)
+        self.app.checkbox(key="records_delete_session-1").check()
+        next(b for b in self.app.button if b.label == "Delete attendance").click().run()
+        self.assertEqual(self.fake.tables["attendance_sessions"], [])
+        self.assertIn("Deleted", self.app.success[0].value)
 
     def test_settings_persist_when_navigating(self):
         self.navigate("Settings")

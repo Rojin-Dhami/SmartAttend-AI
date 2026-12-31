@@ -17,6 +17,7 @@ from management_ui import (
     students_page,
     teachers_page,
 )
+from records_ui import records_page
 from ui import PAGE_RENDERERS, apply_style
 
 
@@ -98,6 +99,8 @@ def main():
         face_registration_page(client, user)
     elif page == "Face Attendance":
         face_attendance_page(client, user)
+    elif page == "Attendance Records":
+        records_page(client, user)
     elif page == "My Profile":
         profile_page(client, user)
     elif page == "User Management":

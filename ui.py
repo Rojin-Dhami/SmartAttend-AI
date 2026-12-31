@@ -84,11 +84,6 @@ def voice_page():
     attendance_placeholder("Voice")
 
 
-def records_page():
-    heading("Attendance Records", "Attendance history will be available in a later development stage.")
-    st.info("No attendance data is recorded or shown in this prototype.")
-
-
 def reports_page():
     heading("Reports & Analytics", "Attendance analytics will be available after attendance recording is implemented.")
     st.info("Reports are intentionally empty; no sample figures are presented as institutional data.")
@@ -131,14 +126,14 @@ def settings_page():
         {"Feature": "Face registration", "Status": "Available to Admins"},
         {"Feature": "Face attendance", "Status": "Available to teachers and Admins"},
         {"Feature": "Voice attendance", "Status": "Planned"},
-        {"Feature": "Attendance history and analytics", "Status": "Planned"},
+        {"Feature": "Attendance history", "Status": "Available"},
+        {"Feature": "Reports and analytics", "Status": "Planned"},
     ]))
     st.caption("Page access is enforced by the app and Supabase row-level security.")
 
 
 PAGE_RENDERERS = {
     "Voice Attendance": voice_page,
-    "Attendance Records": records_page,
     "Reports & Analytics": reports_page,
     "Settings": settings_page,
 }
