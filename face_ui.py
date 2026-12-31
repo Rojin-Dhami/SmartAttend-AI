@@ -2,6 +2,7 @@
 
 from typing import Any
 
+import cv2
 import httpx
 import numpy as np
 import streamlit as st
@@ -24,9 +25,10 @@ from face_engine import (
     PHOTOS_PER_STUDENT,
     SAME_PERSON_THRESHOLD,
     FaceEngine,
+    GroupFace,
     ModelError,
     PhotoError,
-    find_match,
+    match_group,
     rank_students,
     template_score,
 )
@@ -181,20 +183,58 @@ def _render_registration(
         st.rerun()
 
 
+def _draw_faces(
+    image: np.ndarray,
+    faces: list[GroupFace],
+    matches: list[tuple[str | None, float]],
+) -> np.ndarray:
+    """Number each face: green when recognised, orange when not (colours are BGR)."""
+    drawn = image.copy()
+    line = max(2, round(max(image.shape[:2]) / 500))
+    for number, (face, (student_id, _)) in enumerate(zip(faces, matches), start=1):
+        x, y, width, height = face.box
+        colour = (0, 140, 255) if student_id is None else (80, 160, 0)
+        cv2.rectangle(drawn, (x, y), (x + width, y + height), colour, line)
+        cv2.putText(
+            drawn, str(number), (x, max(y - 2 * line, 12 * line)),
+            cv2.FONT_HERSHEY_SIMPLEX, line * 0.45, colour, line,
+        )
+    return drawn
+
+
+def _test_photo() -> bytes | None:
+    source = st.radio(
+        "Photo source", ["Camera", "Upload a photo"], horizontal=True, key="face_test_source"
+    )
+    if source == "Camera":
+        photo = st.camera_input(
+            "Take a photo of one person or a group", key="face_test_photo", resolution="1080p"
+        )
+    else:
+        photo = st.file_uploader(
+            "Choose a photo of one person or a group",
+            type=["jpg", "jpeg", "png"], key="face_test_upload",
+        )
+    return None if photo is None else photo.getvalue()
+
+
 def _render_test_match(
     client: Client,
     cipher: Fernet,
     engine: FaceEngine,
     names: dict[str, str],
 ) -> None:
-    st.caption("Checks one face against every registered student. Nothing is saved.")
-    photo = st.camera_input("Take a photo to test", key="face_test_photo")
-    if photo is None:
+    st.caption("Checks every face in a photo against the registered students. Nothing is saved.")
+    data = _test_photo()
+    if data is None:
         return
     try:
-        embedding = engine.embed_single_face(photo.getvalue())
+        image, faces = engine.read_group_photo(data)
     except PhotoError as error:
-        st.error(f"{error} Clear the photo to try again.")
+        st.error(str(error))
+        return
+    if not faces:
+        st.warning("No faces were found. Try better light or move closer.")
         return
     saved = _load_saved_faces(client, cipher)
     if saved is None:
@@ -202,12 +242,30 @@ def _render_test_match(
     if not saved:
         st.info("No faces are registered yet.")
         return
-    student_id, score = find_match(embedding, saved)
-    if student_id is None:
-        st.warning(f"No confident match. Best similarity: {score:.2f}.")
-    else:
-        st.success(f"Matched {names.get(student_id, 'an unknown student')}. Similarity: {score:.2f}.")
-    st.caption(f"A match needs at least {MATCH_THRESHOLD:.2f} and a clear lead over other students.")
+
+    matches = match_group(faces, saved)
+    recognised = sum(student_id is not None for student_id, _ in matches)
+    show = st.success if recognised else st.warning
+    show(f"Recognised {recognised} of {len(faces)} faces.")
+    st.image(_draw_faces(image, faces, matches), channels="BGR", width="stretch")
+    rows = []
+    for number, (face, (student_id, score)) in enumerate(zip(faces, matches), start=1):
+        if face.embedding is None:
+            result = "Too small to check"
+        elif student_id is None:
+            result = "Not recognised"
+        else:
+            result = names.get(student_id, "Unknown student")
+        rows.append({
+            "face": number,
+            "result": result,
+            "score": "" if face.embedding is None else f"{score:.2f}",
+        })
+    _display_table(rows, {"face": "Face", "result": "Result", "score": "Similarity"})
+    st.caption(
+        f"A match needs at least {MATCH_THRESHOLD:.2f} and a clear lead over other students. "
+        "Faces that are not registered, blurry, or turned away are not recognised."
+    )
 
 
 def _face_status(record: dict[str, Any] | None) -> str:

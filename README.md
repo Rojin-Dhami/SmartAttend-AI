@@ -116,7 +116,7 @@ YuNet for detection (MIT) and SFace for embeddings (Apache 2.0).
 
 A face matches when its average similarity to a student's 3 photos is at least 0.40 and
 at least 0.05 above the next student. These limits were measured on the public LFW
-dataset, using 373 people and 1,200 strangers:
+dataset, using 373 people and 1,200 strangers, with one clear face per photo:
 
 | Group size | Recognised | Wrong person | Strangers accepted |
 |---|---|---|---|
@@ -130,6 +130,11 @@ with people who agreed to take part, using at least 4 photos each in
 ```powershell
 .\.venv\Scripts\python.exe -m scripts.check_face_accuracy data\faces
 ```
+
+**Test match** also accepts group photos, from the camera or an uploaded JPG or PNG.
+Each student is matched to only one face. In simulated photos of 40 people, 99% of
+registered faces 45 pixels wide were recognised, 93% at 28 pixels, and 35% at 16, so
+faces under 30 pixels are not checked. For a large class, take several closer photos.
 
 Known limits: a printed photo or a phone screen can fool the system, and browsers only
 allow the camera on `localhost` or over HTTPS.

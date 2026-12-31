@@ -8,7 +8,7 @@ import httpx
 import numpy as np
 
 import face_engine
-from face_engine import FaceEngine, ModelError, PhotoError, find_match
+from face_engine import FaceEngine, GroupFace, ModelError, PhotoError, find_match, match_group
 
 
 def unit(*values):
@@ -99,7 +99,46 @@ class PhotoCheckTests(unittest.TestCase):
         self.assertEqual(max(image.shape[:2]), face_engine.MAX_PHOTO_SIDE)
 
 
+class GroupPhotoTests(unittest.TestCase):
+    def read(self, results, size):
+        """results holds the detector output for each detection pass."""
+        detector = FakeDetector(None)
+        passes = iter(results)
+        detector.detect = lambda _image: (1, next(passes))
+        with patch.object(face_engine, "ensure_model", return_value=Path("unused")), patch.object(
+            cv2.FaceDetectorYN, "create", return_value=detector
+        ), patch.object(cv2.FaceRecognizerSF, "create", return_value=FakeRecognizer(textured())):
+            return FaceEngine().read_group_photo(photo_bytes(*size))[1]
+
+    def test_faces_are_sorted_and_small_ones_are_not_embedded(self):
+        left, right = face_row(width=100), face_row(width=20)
+        right[0] = 400
+        faces = self.read([np.array([right, left])], (480, 640))
+        self.assertEqual([face.box[0] for face in faces], [50, 400])
+        self.assertEqual([face.embedding is None for face in faces], [False, True])
+
+    def test_large_photo_uses_a_small_copy_without_counting_faces_twice(self):
+        small_copy = face_row(width=200)
+        same_face = small_copy.copy()
+        same_face[:14] *= 2
+        size = (960, 1280)
+        self.assertEqual(self.read([None, np.array([small_copy])], size)[0].box, (100, 100, 400, 480))
+        self.assertEqual(len(self.read([np.array([same_face]), np.array([small_copy])], size)), 1)
+
+    def test_photo_without_faces_is_empty(self):
+        self.assertEqual(self.read([None, None], (960, 1280)), [])
+
+
 class MatchTests(unittest.TestCase):
+    def test_a_student_is_matched_to_only_their_best_face(self):
+        templates = {"a": [unit(1)] * 3, "b": [unit(0, 1)] * 3}
+        vectors = [unit(1, 0.3), unit(1), unit(1), unit(0, 1), None]
+        faces = [GroupFace((0, 0, 1, 1), vector) for vector in vectors]
+        self.assertEqual(
+            [student_id for student_id, _ in match_group(faces, templates)],
+            [None, "a", None, "b", None],
+        )
+
     def test_matches_the_right_student(self):
         templates = {"a": [unit(1, 0)] * 3, "b": [unit(0, 1)] * 3}
         self.assertEqual(find_match(unit(1, 0.1), templates)[0], "a")

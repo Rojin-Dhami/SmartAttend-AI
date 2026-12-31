@@ -35,7 +35,7 @@ face-based attendance with voice-assisted attendance as an alternative.
 | Admin create/edit/delete for students, teachers, classes, subjects | Implemented |
 | Teacher and Student read-only views, My Profile, dashboard counts | Implemented |
 | User Management: change roles, disable/re-enable accounts | Implemented |
-| Face Registration (Admin): consent, 3 photos, encrypted template, match test | Implemented |
+| Face Registration (Admin): consent, 3 photos, encrypted template, match test for one person or a group | Implemented |
 | Settings page | Session only; nothing is saved to the database |
 | Face Attendance, Voice Attendance | Placeholder pages with a disabled button |
 | Attendance Records, Reports & Analytics | Placeholder pages; no attendance table exists |
@@ -46,7 +46,7 @@ face-based attendance with voice-assisted attendance as an alternative.
 | Purpose | Technology | Declared in `requirements.txt` |
 |---|---|---|
 | Language | Python; the local `.venv` uses 3.13. Code uses `X \| None`, so 3.10+ | not declared |
-| UI and server | Streamlit | `>=1.52,<2` |
+| UI and server | Streamlit | `>=1.68,<2` |
 | Tables | pandas | `>=2.2,<4` |
 | Database and auth client | `supabase` (synchronous client) | `>=2.34,<3` |
 | Face detection and embeddings | OpenCV (YuNet and SFace models, run locally) | `>=5.1,<6` |
@@ -291,6 +291,9 @@ There is no build step. "missing ScriptRunContext" warnings in tests are harmles
 - `FakeQuery` in `test_app.py` imitates RLS by hand. If you change a policy, update
   it too.
 - `test_app.py` replaces the camera and `load_engine` with fakes; no test uses real faces.
+- Registration uses `embed_single_face` (one strict photo). Group photos use
+  `read_group_photo` and `match_group`, which matches each student to only one face.
+  Reuse these for face attendance.
 - `MATCH_THRESHOLD`, `MATCH_MARGIN`, and averaging over 3 photos were chosen by
   measurement (see `README.md`). Do not change them without measuring again with
   `scripts/check_face_accuracy.py`. If you change the model, change `MODEL_NAME` too.

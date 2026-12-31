@@ -8,7 +8,7 @@ from cryptography.fernet import Fernet
 from streamlit.testing.v1 import AppTest
 from supabase_auth.errors import AuthRetryableError, AuthWeakPasswordError
 
-from face_engine import EMBEDDING_SIZE, PhotoError
+from face_engine import EMBEDDING_SIZE, GroupFace, PhotoError
 
 
 APP = Path(__file__).resolve().parents[1] / "app.py"
@@ -381,6 +381,14 @@ class FakeFaceEngine:
         vector[data[0]] = 1
         return vector
 
+    def read_group_photo(self, data):
+        """Each byte is one person; a space is a face too small to use."""
+        faces = [
+            GroupFace((10 * index, 10, 8, 8), None if person == 32 else self.embed_single_face([person]))
+            for index, person in enumerate(data)
+        ]
+        return np.zeros((40, 200, 3), np.uint8), faces
+
 
 class PrototypeTests(unittest.TestCase):
     def setUp(self):
@@ -588,9 +596,15 @@ class PrototypeTests(unittest.TestCase):
         self.app.button(key="face_save").click().run()
         self.app.radio(key="face_view").set_value("Test match").run()
         self.photograph(b"A")
-        self.assertIn("Aanya Shah · ST001", self.app.success[0].value)
+        self.assertIn("1 of 1", self.app.success[0].value)
         self.photograph(b"B")
-        self.assertIn("No confident match", self.app.warning[0].value)
+        self.assertIn("0 of 1", self.app.warning[0].value)
+        self.photograph(b"B AA")
+        self.assertIn("1 of 4", self.app.success[0].value)
+        self.assertEqual(
+            list(self.app.dataframe[0].value["Result"]),
+            ["Not recognised", "Too small to check", "Aanya Shah · ST001", "Not recognised"],
+        )
 
         self.app.radio(key="face_view").set_value("Registered faces").run()
         self.assertEqual(list(self.app.dataframe[0].value["Face"]), ["Registered", "Not registered"])
