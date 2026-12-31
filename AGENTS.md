@@ -365,7 +365,8 @@ There is no build step. "missing ScriptRunContext" warnings in tests are harmles
   voice recordings. On 2027-01-01, registration, roll call, and access rules were checked on
   live Supabase with made-up voice data. **Not checked:** a real microphone.
 - Report totals and the faster attendance policies passed 32 checks on the temporary server
-  with 800 students and 960,000 records. **Not checked** on live Supabase.
+  with 800 students and 960,000 records. On 2027-01-01, access and results were also checked
+  on live Supabase for every role with a small temporary class.
 
 | Symptom | Likely cause |
 |---|---|
