@@ -335,7 +335,8 @@ There is no build step. "missing ScriptRunContext" warnings in tests are harmles
   server, **not** on live Supabase. The user confirmed registration and group matching
   with real photos.
 - The attendance tables, RLS, and functions passed 49 checks on a temporary PostgreSQL 18
-  server on 2026-12-31. They were **not** checked on live Supabase.
+  server on 2026-12-31. The main rules and both attendance pages were also checked on live
+  Supabase that day as Admin, Teacher, and Student, with made-up face data and no camera.
 
 | Symptom | Likely cause |
 |---|---|
