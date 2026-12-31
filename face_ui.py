@@ -282,7 +282,7 @@ def face_registration_page(client: Client, current_user: AuthenticatedUser) -> N
         st.info("Add a student on the Students page first.")
         return
 
-    names = {row["id"]: f'{row["full_name"]} ? {row["student_number"]}' for row in students}
+    names = {row["id"]: f'{row["full_name"]} · {row["student_number"]}' for row in students}
     registered = {row["student_id"]: row for row in faces}
     # A radio is used because tabs would turn on both cameras at once.
     view = st.radio(

@@ -588,7 +588,7 @@ class PrototypeTests(unittest.TestCase):
         self.app.button(key="face_save").click().run()
         self.app.radio(key="face_view").set_value("Test match").run()
         self.photograph(b"A")
-        self.assertIn("Aanya Shah", self.app.success[0].value)
+        self.assertIn("Aanya Shah · ST001", self.app.success[0].value)
         self.photograph(b"B")
         self.assertIn("No confident match", self.app.warning[0].value)
 
